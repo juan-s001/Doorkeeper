@@ -68,6 +68,10 @@ For every tool call, in order, failing closed at each step:
 Decisions are only ever `ALLOW`, `BLOCK`, or `NEEDS_APPROVAL`. There is
 no silent fourth option.
 
+## Architecture
+
+![Doorkeeper architecture](docs/doorkeeper-diagram.svg)
+
 ## Installation
 
 ```sh
