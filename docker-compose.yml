@@ -2,7 +2,28 @@ services:
   doorkeeper:
     build: .
     ports:
-      - "8080:8080"
-    # Audit log persists on your machine, not just in the container.
+      # Bind loopback on the host by default; terminate TLS at a reverse proxy.
+      - "127.0.0.1:8080:8080"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      ADMIN_KEY: "${ADMIN_KEY:-}"
+      REAL_TOOLS: "${REAL_TOOLS:-0}"
+      SCANNER: "${SCANNER:-regex}"
+      AUDIT_BACKEND: "${AUDIT_BACKEND:-jsonl}"
+      AUDIT_PATH: "/app/state/audit.jsonl"
+      APPROVALS_PATH: "/app/state/approvals.json"
+      DOORKEEPER_DB_PATH: "/app/state/demo.db"
+      GENERIC_TOOL_REASONS: "${GENERIC_TOOL_REASONS:-1}"
     volumes:
-      - ./audit.jsonl:/app/audit.jsonl
+      - ./state:/app/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cpus: "0.5"
+    mem_limit: "256m"
+    restart: unless-stopped

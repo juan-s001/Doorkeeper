@@ -45,6 +45,7 @@ pentest harness, and the fuzzer keep running against the mock
 unless you opt into real tools explicitly.
 """
 import ipaddress
+import os
 import socket
 import sqlite3
 import subprocess
@@ -58,7 +59,7 @@ MAX_FILE_BYTES = 100_000
 # Demo database lives in the project root's data/ folder, next to the
 # sandbox files, so a demo stays self-contained and deletable.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEMO_DB = PROJECT_ROOT / "data" / "demo.db"
+DEMO_DB = Path(os.environ.get("DOORKEEPER_DB_PATH", str(PROJECT_ROOT / "data" / "demo.db")))
 
 
 def _sandbox_root(policy) -> Path:
