@@ -1,0 +1,17 @@
+{
+  "doorkeeper-pre-tool-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/pre_tool_use.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

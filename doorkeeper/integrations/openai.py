@@ -33,9 +33,11 @@ Two entry points, in order of how much of OpenAI's stack you use:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
-from ._common import guarded_call
+from ..policy import KNOWN_TOOLS
+from ._common import format_decision, guarded_call
 
 
 def _parse_tool_call(tool_call):
@@ -128,11 +130,28 @@ def make_agents_function_tool(guard, agent_key, function_tool):
             args = {}
         if not isinstance(args, dict):
             args = {}
-        decision, text = guarded_call(
-            guard, agent_key, function_tool.name, args)
-        if decision != "ALLOW":
+        if function_tool.name in KNOWN_TOOLS:
+            decision, text = await asyncio.to_thread(
+                guarded_call, guard, agent_key, function_tool.name, args)
+            if decision != "ALLOW":
+                return text
+            raw = await original_invoke(ctx, input_json)
+            if raw is None:
+                return None
+            scan_dec = await asyncio.to_thread(
+                guard.scan_result, agent_key, function_tool.name, str(raw), audit=False)
+            _, scanned_text = format_decision(function_tool.name, scan_dec)
+            return scanned_text
+        val_dec = await asyncio.to_thread(
+            guard.validate, agent_key, function_tool.name, args, audit_allow=False)
+        if val_dec.decision != "ALLOW":
+            _, text = format_decision(function_tool.name, val_dec)
             return text
-        return await original_invoke(ctx, input_json)
+        raw = await original_invoke(ctx, input_json)
+        scan_dec = await asyncio.to_thread(
+            guard.scan_result, agent_key, function_tool.name, "" if raw is None else str(raw))
+        _, scanned_text = format_decision(function_tool.name, scan_dec)
+        return scanned_text
 
     return FunctionTool(
         name=function_tool.name,

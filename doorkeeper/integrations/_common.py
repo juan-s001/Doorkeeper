@@ -18,14 +18,8 @@ for the decision logic) work with stdlib only.
 from __future__ import annotations
 
 
-def guarded_call(guard, agent_key, tool_name, args):
-    """Run one tool call through the guard.
-
-    Returns ``(decision, text)`` where decision is one of
-    ``"ALLOW"``, ``"BLOCK"``, ``"NEEDS_APPROVAL"``. Never raises on a
-    guard decision; a malformed call is a BLOCK, not an exception.
-    """
-    decision = guard.handle(agent_key, tool_name, dict(args))
+def format_decision(tool_name, decision):
+    """Convert a ``Decision`` into ``(decision_str, text)``."""
     if decision.decision == "ALLOW":
         return "ALLOW", decision.output
     if decision.decision == "NEEDS_APPROVAL":
@@ -36,3 +30,14 @@ def guarded_call(guard, agent_key, tool_name, args):
     return "BLOCK", (
         f"Tool call {tool_name} was blocked: {decision.reason}."
     )
+
+
+def guarded_call(guard, agent_key, tool_name, args):
+    """Run one tool call through the guard.
+
+    Returns ``(decision, text)`` where decision is one of
+    ``"ALLOW"``, ``"BLOCK"``, ``"NEEDS_APPROVAL"``. Never raises on a
+    guard decision; a malformed call is a BLOCK, not an exception.
+    """
+    decision = guard.handle(agent_key, tool_name, dict(args))
+    return format_decision(tool_name, decision)

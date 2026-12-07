@@ -21,6 +21,7 @@ implement it too, or omit it — the guard never calls ``stats()``.
 """
 import json
 import sqlite3
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,17 +32,21 @@ class AuditLog:
 
     def __init__(self, path="audit.jsonl"):
         self.path = Path(path)
+        self._lock = threading.Lock()
 
     def append(self, record: dict):
-        with self.path.open("a") as f:
-            f.write(json.dumps(record, sort_keys=True) + "\n")
+        with self._lock:
+            with self.path.open("a") as f:
+                f.write(json.dumps(record, sort_keys=True) + "\n")
 
     def stats(self):
         counts = Counter()
         by_reason = Counter()
-        if not self.path.exists():
-            return {"total": 0, "by_decision": {}, "by_reason": {}}
-        for line in self.path.read_text().splitlines():
+        with self._lock:
+            if not self.path.exists():
+                return {"total": 0, "by_decision": {}, "by_reason": {}}
+            lines = self.path.read_text().splitlines()
+        for line in lines:
             if not line.strip():
                 continue
             r = json.loads(line)

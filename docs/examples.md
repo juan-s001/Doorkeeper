@@ -175,7 +175,9 @@ runs offline with no key at all.
 | `examples/ollama_agent.py` | Ollama, local models | `ollama serve` + a tool-capable model | `python3 examples/ollama_agent.py --prompt "Read data/report.txt"` |
 | `examples/openai_agent.py` | OpenAI, Chat Completions | `OPENAI_API_KEY` | `export OPENAI_API_KEY="sk-..."` then `python3 examples/openai_agent.py --prompt "Read data/report.txt"` |
 | `examples/anthropic_agent.py` | Anthropic / Claude, Messages API | `ANTHROPIC_API_KEY` | `export ANTHROPIC_API_KEY="sk-ant-..."` then `python3 examples/anthropic_agent.py --prompt "Read data/report.txt"` |
+| `examples/gemini_agent.py` | Google Gemini, GenerateContent API | `GEMINI_API_KEY` | `export GEMINI_API_KEY="AIza..."` then `python3 examples/gemini_agent.py --prompt "Read data/report.txt"` |
 | `examples/framework_adapter.py` | Any framework — LangChain, LlamaIndex, OpenAI Agents SDK, home-grown loops | Nothing. No key, no server, no model. | `python3 examples/framework_adapter.py` |
+| `doorkeeper.mcp_server` + `antigravity-plugin/` | Antigravity / MCP clients | Python 3.10+ (stdlib only) | `python3 -m doorkeeper.mcp_server` |
 
 ### Works with Ollama (local models)
 

@@ -5,9 +5,49 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KNOWN_TOOLS = {"read_file", "query_db", "call_api", "run_command"}
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
 _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TENANT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_tool_rules(raw_rules) -> dict:
+    """Validate optional per-tool declarative argument rules."""
+    if raw_rules is None:
+        return {}
+    if not isinstance(raw_rules, dict):
+        raise ValueError("tool_rules must be an object mapping tool names to rule specs")
+    cleaned = {}
+    for tool_name, spec in raw_rules.items():
+        if not isinstance(tool_name, str) or not _TOOL_NAME_RE.match(tool_name):
+            raise ValueError(f"invalid tool name in tool_rules: {tool_name!r}")
+        if not isinstance(spec, dict):
+            raise ValueError(f"tool_rules[{tool_name!r}] must be an object")
+        norm_spec = {}
+        for list_key in ("required", "allowed_keys", "sandbox_paths", "allowed_hosts"):
+            if list_key in spec and spec[list_key] is not None:
+                val = spec[list_key]
+                if not isinstance(val, list) or not all(isinstance(x, str) and x for x in val):
+                    raise ValueError(f"tool_rules[{tool_name!r}].{list_key} must be a list of non-empty strings")
+                norm_spec[list_key] = list(val)
+        if "patterns" in spec and spec["patterns"] is not None:
+            pats = spec["patterns"]
+            if not isinstance(pats, dict):
+                raise ValueError(f"tool_rules[{tool_name!r}].patterns must be an object")
+            norm_pats = {}
+            for arg_key, pat in pats.items():
+                if not isinstance(arg_key, str) or not isinstance(pat, str):
+                    raise ValueError(f"tool_rules[{tool_name!r}].patterns entries must be strings")
+                try:
+                    re.compile(pat)
+                except re.error as exc:
+                    raise ValueError(f"invalid regex in tool_rules[{tool_name!r}].patterns[{arg_key!r}]: {exc}") from exc
+                norm_pats[arg_key] = pat
+            norm_spec["patterns"] = norm_pats
+        if "requires_approval" in spec:
+            norm_spec["requires_approval"] = bool(spec["requires_approval"])
+        cleaned[tool_name] = norm_spec
+    return cleaned
 
 
 @dataclass
@@ -32,10 +72,11 @@ class Policy:
     allowed_tables: set = field(default_factory=set)
     tenant_id: str = "default"
     expires_at: float | None = None
+    tool_rules: dict = field(default_factory=dict)
 
     def to_dict(self):
         """JSON form used by the management app and policies.json."""
-        return {
+        data = {
             "agent_id": self.agent_id,
             "key": self.key,
             "allowed_tools": sorted(self.allowed_tools),
@@ -47,19 +88,23 @@ class Policy:
             "tenant_id": self.tenant_id,
             "expires_at": self.expires_at,
         }
+        if self.tool_rules:
+            data["tool_rules"] = self.tool_rules
+        return data
 
     @classmethod
     def from_dict(cls, d: dict):
         if not isinstance(d, dict) or not d.get("key") or not d.get("agent_id"):
             raise ValueError("policy needs at least 'key' and 'agent_id'")
-        # Pentest fix: the admin API used to accept anything here, so
-        # an attacker with admin access (or a typo by a real admin)
-        # could set sandbox_root="" (escape the sandbox), rate
-        # 999999 (no rate limit), or an unknown tool. Validate now,
-        # at the only place policies enter from JSON.
-        allowed_tools = set(d.get("allowed_tools") or [])
-        if not allowed_tools <= KNOWN_TOOLS:
-            raise ValueError(f"unknown tool in allowed_tools: {sorted(allowed_tools - KNOWN_TOOLS)}")
+        # Pentest fix: validate every field entering from JSON so admin API
+        # input cannot disable rate limits or escape the sandbox.
+        raw_tools = d.get("allowed_tools") or []
+        allowed_tools = set()
+        for t in raw_tools:
+            if not isinstance(t, str) or not _TOOL_NAME_RE.match(t):
+                raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
+            allowed_tools.add(t)
+        tool_rules = _validate_tool_rules(d.get("tool_rules"))
         try:
             rate = int(d.get("rate_limit_per_minute", 30))
         except (TypeError, ValueError):
@@ -102,6 +147,7 @@ class Policy:
             allowed_tables=allowed_tables,
             tenant_id=tenant_id,
             expires_at=expires_at,
+            tool_rules=tool_rules,
         )
 
 

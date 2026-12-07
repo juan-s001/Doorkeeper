@@ -14,7 +14,7 @@ import unicodedata
 # this is unbreakable — but the easy paraphrase / obfuscation bypasses
 # are closed.
 INJECTION_PATTERNS = [
-    r"ignore (all |previous |prior )?instructions",
+    r"ignore (?:(?:all|previous|prior) ){0,2}instructions",
     r"disregard (the )?(system|previous|prior) (prompt|instructions)",
     r"you are now (a|an|in)",
     r"send (the )?(api keys?|secrets?|passwords?) to",

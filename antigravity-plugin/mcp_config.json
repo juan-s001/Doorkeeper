@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "gateway": {
+      "command": "sh",
+      "args": ["./scripts/mcp_server.sh"],
+      "env": {
+        "REAL_TOOLS": "1",
+        "DOORKEEPER_AGENT_KEY": "key-research-123"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "doorkeeper",
+  "displayName": "Doorkeeper Security Gateway",
+  "version": "0.3.1",
+  "description": "AI agent security gateway: policy allowlists, rate limits, argument validation, indirect prompt injection scanning, secret/PII redaction, and audited approvals.",
+  "repository": "https://github.com/juan-s001/Doorkeeper",
+  "suggestedPrompts": [
+    "Use doorkeeper_read_file to safely read data/report.txt",
+    "Scan untrusted text for prompt injection and secrets with doorkeeper_scan_output",
+    "Start Doorkeeper's HTTP server and open the /admin approvals UI"
+  ]
+}

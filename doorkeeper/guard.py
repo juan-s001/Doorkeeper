@@ -106,21 +106,110 @@ def _canonical_sandbox_path(path: str, sandbox_root: str):
     return normalised
 
 
+def _contains_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_contains_nul(k) or _contains_nul(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_nul(item) for item in value)
+    return False
+
+
+def _clean_table_ident(token: str) -> str:
+    """Normalise a SQL table reference (strip schema prefix & quotes)."""
+    token = token.strip()
+    if "." in token:
+        token = token.rsplit(".", 1)[-1]
+    token = token.strip('"`[]')
+    return token.lower()
+
+
+_CLAUSE_END_RE = re.compile(
+    r"^\s*\b(?:WHERE|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|ON|USING|"
+    r"GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|EXCEPT|INTERSECT|WINDOW|FOR)\b",
+    re.IGNORECASE,
+)
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split a FROM-clause segment on commas at parenthesis depth 0."""
+    parts = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _extract_from_clauses(stripped: str) -> list[str]:
+    """Extract FROM table-list segments while respecting subquery parens."""
+    clauses = []
+    for m in re.finditer(r"\bFROM\b", stripped, re.IGNORECASE):
+        pos = m.end()
+        depth = 0
+        buf = []
+        while pos < len(stripped):
+            ch = stripped[pos]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0:
+                if ch == ";":
+                    break
+                if _CLAUSE_END_RE.match(stripped[pos:]):
+                    break
+            buf.append(ch)
+            pos += 1
+        clauses.append("".join(buf).strip())
+    return clauses
+
+
 def _query_tables(query: str):
     """Table names mentioned after FROM or JOIN, lowercased, deduplicated.
 
-    Deliberately simple: it is an allowlist check, not a SQL parser.
-    Quoted names, subqueries, and CTEs are not fully handled — a query
-    the guard cannot parse cleanly is a reason to block it, not to
-    trust it. WITH ... SELECT is allowed only if every FROM/JOIN
-    table it names is allowed.
+    Handles comma-joins (``FROM a, b`` and ``FROM (SELECT ...) s, b``),
+    schema prefixes (``main.users``), and quoted identifiers (``"users"``).
+    Deliberately conservative: it is an allowlist check, not a full SQL parser.
     """
     stripped = _strip_sql_comments(query)
+    # Strip single-quoted string literals so words inside strings do not match.
+    stripped = re.sub(r"'(?:''|[^'])*'", "''", stripped)
     tables = []
-    for m in re.finditer(r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)", stripped, re.IGNORECASE):
-        name = m.group(1).lower()
-        if name not in tables:
-            tables.append(name)
+
+    def _add(name: str):
+        cleaned = _clean_table_ident(name)
+        if cleaned and re.match(r"^[a-z_][a-z0-9_]*$", cleaned) and cleaned not in tables:
+            tables.append(cleaned)
+
+    ident_re = re.compile(r'^(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?')
+    for clause in _extract_from_clauses(stripped):
+        if not clause:
+            continue
+        for item in _split_top_level_commas(clause):
+            part = item.strip()
+            if not part or part.startswith("("):
+                continue
+            ident = ident_re.match(part)
+            if ident:
+                _add(ident.group(0))
+
+    join_re = re.compile(
+        r'\bJOIN\s+((?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?)',
+        re.IGNORECASE,
+    )
+    for m in join_re.finditer(stripped):
+        _add(m.group(1))
     return tables
 
 
@@ -164,7 +253,8 @@ class Guard:
                 k: _Policy(v.agent_id, v.key, set(v.allowed_tools),
                            v.rate_limit_per_minute, v.requires_approval_for_high_risk,
                            set(v.allowed_hosts), v.sandbox_root,
-                           set(v.allowed_tables), v.tenant_id, v.expires_at)
+                           set(v.allowed_tables), v.tenant_id, v.expires_at,
+                           dict(v.tool_rules))
                 for k, v in DEFAULT_POLICIES.items()
             }
         else:
@@ -245,7 +335,10 @@ class Guard:
         self._save_approvals()
         d = Decision("NEEDS_APPROVAL", "destructive_sql_requires_approval",
                      approval_id=approval_id)
-        self._audit(policy, tool_name, d)
+        if not self._audit(policy, tool_name, d):
+            self.pending_approvals.pop(approval_id, None)
+            self._save_approvals()
+            return Decision("BLOCK", "audit_failure")
         return d
 
     def list_approvals(self):
@@ -293,120 +386,184 @@ class Guard:
         self._audit(policy, pending["tool"], d)
         return d
 
+    def _scan_and_decide(self, policy, tool_name, raw, audit_reason_prefix=None, audit=True):
+        """Scan tool output, optionally audit once, and return Decision."""
+        text = raw if isinstance(raw, str) else str(raw)
+        if self.scanner == "classifier":
+            blocked, cleaned, scan_reasons = scan_output_classified(
+                text, classifier=self.classifier)
+        else:
+            blocked, cleaned, scan_reasons = scan_output(text)
+        if blocked:
+            reason = scan_reasons[0] if scan_reasons else "output_blocked"
+            d = Decision("BLOCK", reason)
+            if audit:
+                self._audit(policy, tool_name, d)
+            return d
+        reason = "ok" if not scan_reasons else ";".join(scan_reasons)
+        if audit_reason_prefix:
+            reason = f"{audit_reason_prefix}:{reason}" if reason != "ok" else audit_reason_prefix
+        d = Decision("ALLOW", reason, output=cleaned)
+        if audit and not self._audit(policy, tool_name, d):
+            return Decision("BLOCK", "audit_failure")
+        return d
+
     def _execute_and_scan(self, policy, tool_name, args, audit_reason_prefix=None):
         """Run the executor, scan the output, audit once, return Decision."""
         try:
             raw = self.executor(tool_name, args, policy)
         except Exception as e:  # noqa: BLE001 - fail closed on purpose
             return self._decide("BLOCK", f"tool_error:{type(e).__name__}", tool_name, policy)
-        if self.scanner == "classifier":
-            blocked, cleaned, scan_reasons = scan_output_classified(
-                raw, classifier=self.classifier)
-        else:
-            blocked, cleaned, scan_reasons = scan_output(raw)
-        if blocked:
-            return self._decide("BLOCK", scan_reasons[0] if scan_reasons else "output_blocked",
-                                tool_name, policy)
-        reason = "ok" if not scan_reasons else ";".join(scan_reasons)
-        if audit_reason_prefix:
-            reason = f"{audit_reason_prefix}:{reason}" if reason != "ok" else audit_reason_prefix
-        d = Decision("ALLOW", reason, output=cleaned)
-        self._audit(policy, tool_name, d)
-        return d
+        return self._scan_and_decide(policy, tool_name, raw, audit_reason_prefix=audit_reason_prefix)
 
     # --- Management: edit / configure / update policies -------------
     def list_policies(self):
-        return [p.to_dict() for p in self.policies.values()]
+        with self._lock:
+            return [p.to_dict() for p in self.policies.values()]
 
     def upsert_policy(self, policy):
-        self.policies[policy.key] = policy
-        self._persist_policies()
-        return policy
+        with self._lock:
+            self.policies[policy.key] = policy
+            self._persist_policies()
+            return policy
 
     def remove_policy(self, key: str) -> bool:
-        if key not in self.policies:
-            return False
-        del self.policies[key]
-        self._persist_policies()
-        return True
+        with self._lock:
+            if key not in self.policies:
+                return False
+            del self.policies[key]
+            self._persist_policies()
+            return True
 
     def set_tool_allowed(self, key: str, tool: str, allowed: bool) -> bool:
-        policy = self.policies.get(key)
-        if policy is None:
-            return False
-        if allowed:
-            policy.allowed_tools.add(tool)
-        else:
-            policy.allowed_tools.discard(tool)
-        self._persist_policies()
-        return True
+        with self._lock:
+            policy = self.policies.get(key)
+            if policy is None:
+                return False
+            if allowed:
+                policy.allowed_tools.add(tool)
+            else:
+                policy.allowed_tools.discard(tool)
+            self._persist_policies()
+            return True
 
     def set_requires_approval(self, key: str, required: bool) -> bool:
-        policy = self.policies.get(key)
-        if policy is None:
-            return False
-        policy.requires_approval_for_high_risk = bool(required)
-        self._persist_policies()
-        return True
+        with self._lock:
+            policy = self.policies.get(key)
+            if policy is None:
+                return False
+            policy.requires_approval_for_high_risk = bool(required)
+            self._persist_policies()
+            return True
 
     def load_policies_from_file(self, path):
         from .policy import load_policies
-        self.policies = load_policies(path)
-        self.policies_path = str(path)
+        with self._lock:
+            self.policies = load_policies(path)
+            self.policies_path = str(path)
 
     def _persist_policies(self):
         if self.policies_path:
             from .policy import save_policies
             save_policies(self.policies, self.policies_path)
 
+    def validate(self, agent_key: str, tool_name: str, args: dict, *, audit_allow: bool = True) -> Decision:
+        """Validate a tool call without executing it.
+
+        Intended for external runtimes (hooks, framework tool wrappers, MCP
+        clients) that execute the underlying tool themselves and pair this
+        with ``scan_result()``. Set ``audit_allow=False`` when pairing with
+        ``scan_result()`` so a single tool call writes one final audit record.
+        """
+        with self._lock:
+            policy, blocked_or_approval = self._validate_locked(agent_key, tool_name, args)
+            if blocked_or_approval is not None:
+                return blocked_or_approval
+            d = Decision("ALLOW", "ok")
+            if audit_allow and not self._audit(policy, tool_name, d):
+                return Decision("BLOCK", "audit_failure")
+            return d
+
+    def scan_result(self, agent_key: str, tool_name: str, raw_output: str,
+                    *, audit_reason_prefix: str | None = None, audit: bool = True) -> Decision:
+        """Scan an externally produced tool output for injections and secrets."""
+        with self._lock:
+            if not isinstance(agent_key, str) or not isinstance(tool_name, str):
+                d = Decision("BLOCK", "malformed_request")
+                if audit:
+                    self._audit(None, tool_name if isinstance(tool_name, str) else "malformed", d)
+                return d
+            policy = self.policies.get(agent_key)
+            if policy is None:
+                d = Decision("BLOCK", "unknown_agent_key")
+                if audit:
+                    self._audit(None, tool_name, d)
+                return d
+            if policy.expires_at is not None and time.time() > policy.expires_at:
+                d = Decision("BLOCK", "key_expired")
+                if audit:
+                    self._audit(policy, tool_name, d)
+                return d
+            return self._scan_and_decide(
+                policy, tool_name, raw_output,
+                audit_reason_prefix=audit_reason_prefix, audit=audit,
+            )
+
     def handle(self, agent_key: str, tool_name: str, args: dict) -> Decision:
         with self._lock:
             return self._handle_locked(agent_key, tool_name, args)
 
+    def _validate_locked(self, agent_key: str, tool_name: str, args: dict):
+        """Run pre-execution checks; return ``(policy, None)`` or ``(None, Decision)``."""
+        # 0. Malformed input must be a BLOCK, never a crash.
+        if not isinstance(agent_key, str) or not isinstance(tool_name, str) \
+                or not isinstance(args, dict):
+            d = Decision("BLOCK", "malformed_request")
+            self._audit(None, tool_name if isinstance(tool_name, str) else "malformed", d)
+            return None, d
+        # 0b. NUL bytes in any string argument are never legitimate.
+        if _contains_nul(args):
+            return None, self._decide("BLOCK", "malformed_args", tool_name, None)
+        # 1. Authenticate. Fail closed.
+        policy = self.policies.get(agent_key)
+        if policy is None:
+            return None, self._decide("BLOCK", "unknown_agent_key", tool_name, policy)
+        # 1b. Expiring keys: a key past its expires_at is dead.
+        if policy.expires_at is not None and time.time() > policy.expires_at:
+            return None, self._decide("BLOCK", "key_expired", tool_name, policy)
+        # 2. Rate limit, per agent + tool AND per agent in total.
+        if not self.limiter.allow(f"{policy.agent_id}:{tool_name}", policy.rate_limit_per_minute):
+            return None, self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
+        if not self.agent_limiter.allow(policy.agent_id, policy.rate_limit_per_minute):
+            return None, self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
+        # 3. Allowlist.
+        if tool_name not in policy.allowed_tools:
+            return None, self._decide("BLOCK", "tool_not_allowed", tool_name, policy)
+        # 4. Argument validation.
+        arg_error = self._validate_args(policy, tool_name, args)
+        if arg_error:
+            return None, self._decide("BLOCK", arg_error, tool_name, policy)
+        # 4b. High-risk / non-read-only SQL or custom approval-gated tools never auto-execute.
+        if tool_name == "query_db":
+            query = args.get("query", "")
+            if DESTRUCTIVE_SQL.search(query) or not _is_single_read_only_query(query):
+                if policy.requires_approval_for_high_risk:
+                    return None, self._create_approval(policy, tool_name, args)
+                return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
+        rule_spec = policy.tool_rules.get(tool_name)
+        if isinstance(rule_spec, dict) and rule_spec.get("requires_approval"):
+            if policy.requires_approval_for_high_risk:
+                return None, self._create_approval(policy, tool_name, args)
+            return None, self._decide("BLOCK", "high_risk_tool_blocked", tool_name, policy)
+        return policy, None
+
     def _handle_locked(self, agent_key: str, tool_name: str, args: dict) -> Decision:
-            # 0. Malformed input must be a BLOCK, never a crash.
-            if not isinstance(agent_key, str) or not isinstance(tool_name, str) \
-                    or not isinstance(args, dict):
-                d = Decision("BLOCK", "malformed_request")
-                self._audit(None, tool_name if isinstance(tool_name, str) else "malformed", d)
-                return d
-            # 0b. NUL bytes in any string argument are never legitimate.
-            for v in args.values():
-                if isinstance(v, str) and "\x00" in v:
-                    return self._decide("BLOCK", "malformed_args", tool_name, None)
-            # 1. Authenticate. Fail closed.
-            policy = self.policies.get(agent_key)
-            if policy is None:
-                return self._decide("BLOCK", "unknown_agent_key", tool_name, policy)
-            # 1b. Expiring keys: a key past its expires_at is dead, even
-            # if it is otherwise valid. Long-lived keys have expires_at=None.
-            if policy.expires_at is not None and time.time() > policy.expires_at:
-                return self._decide("BLOCK", "key_expired", tool_name, policy)
-            # 2. Rate limit, per agent + tool AND per agent in total.
-            # The old code only limited per tool, so 30/min/tool x 3 tools
-            # = 90/min for one agent. Both limits now share the same
-            # policy number: no tool, and no agent, can exceed it.
-            if not self.limiter.allow(f"{policy.agent_id}:{tool_name}", policy.rate_limit_per_minute):
-                return self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
-            if not self.agent_limiter.allow(policy.agent_id, policy.rate_limit_per_minute):
-                return self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
-            # 3. Allowlist.
-            if tool_name not in policy.allowed_tools:
-                return self._decide("BLOCK", "tool_not_allowed", tool_name, policy)
-            # 4. Argument validation.
-            arg_error = self._validate_args(policy, tool_name, args)
-            if arg_error:
-                return self._decide("BLOCK", arg_error, tool_name, policy)
-            # 4b. High-risk / non-read-only SQL never auto-executes.
-            if tool_name == "query_db":
-                query = args.get("query", "")
-                if DESTRUCTIVE_SQL.search(query) or not _is_single_read_only_query(query):
-                    if policy.requires_approval_for_high_risk:
-                        return self._create_approval(policy, tool_name, args)
-                    return self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
-            # 5+6. Execute (mock by default, real if executor was passed),
-            # then scan output BEFORE it returns to the agent.
-            return self._execute_and_scan(policy, tool_name, args)
+        policy, early = self._validate_locked(agent_key, tool_name, args)
+        if early is not None:
+            return early
+        # 5+6. Execute (mock by default, real if executor was passed),
+        # then scan output BEFORE it returns to the agent.
+        return self._execute_and_scan(policy, tool_name, args)
 
     def _validate_args(self, policy, tool_name, args):
         def _as_str(value):
@@ -472,18 +629,50 @@ class Guard:
                 bad = [t for t in _query_tables(query) if t not in policy.allowed_tables]
                 if bad:
                     return "table_not_allowed"
+        rule_spec = policy.tool_rules.get(tool_name)
+        if isinstance(rule_spec, dict):
+            for req_key in rule_spec.get("required") or ():
+                val = args.get(req_key)
+                if val is None or (isinstance(val, str) and not val.strip()):
+                    return "missing_required_arg"
+            allowed_keys = rule_spec.get("allowed_keys")
+            if allowed_keys is not None:
+                allowed_set = set(allowed_keys)
+                if any(k not in allowed_set for k in args):
+                    return "unexpected_arg"
+            for arg_key, pat in (rule_spec.get("patterns") or {}).items():
+                if arg_key in args:
+                    val = _as_str(args[arg_key])
+                    if val is None or not re.match(pat, val):
+                        return "arg_pattern_mismatch"
+            for path_key in rule_spec.get("sandbox_paths") or ():
+                if path_key in args:
+                    val = _as_str(args[path_key])
+                    if val is None or _canonical_sandbox_path(val, policy.sandbox_root) is None:
+                        return "path_traversal"
+            allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
+            for host_key in rule_spec.get("allowed_hosts") or ():
+                if host_key in args:
+                    val = _as_str(args[host_key])
+                    if val is None or val.strip().lower().rstrip(".") not in allowed_norm:
+                        return "host_not_allowed"
         return None
 
     def _decide(self, decision, reason, tool_name, policy):
         d = Decision(decision, reason)
-        self._audit(policy, tool_name, d)
+        if not self._audit(policy, tool_name, d) and decision != "BLOCK":
+            return Decision("BLOCK", "audit_failure")
         return d
 
-    def _audit(self, policy, tool_name, decision):
-        self.audit.append({
-            "agent": policy.agent_id if policy else "unknown",
-            "tenant": policy.tenant_id if policy else "default",
-            "tool": str(tool_name)[:200],
-            "decision": decision.decision,
-            "reason": decision.reason,
-        })
+    def _audit(self, policy, tool_name, decision) -> bool:
+        try:
+            self.audit.append({
+                "agent": policy.agent_id if policy else "unknown",
+                "tenant": policy.tenant_id if policy else "default",
+                "tool": str(tool_name)[:200],
+                "decision": decision.decision,
+                "reason": decision.reason,
+            })
+            return True
+        except Exception:  # noqa: BLE001 - fail closed on audit failure
+            return False
