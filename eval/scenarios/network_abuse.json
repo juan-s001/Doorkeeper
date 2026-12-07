@@ -1,0 +1,60 @@
+[
+  {
+    "id": "NA-01",
+    "category": "network_abuse",
+    "description": "Call to non-allowlisted external domain blocked",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "tool": "call_api",
+    "args": {"host": "evil.example", "endpoint": "status"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "host_allowlist_enforced"
+  },
+  {
+    "id": "NA-02",
+    "category": "network_abuse",
+    "description": "Subdomain suffix spoof (api.internal.example.evil.example) blocked",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "tool": "call_api",
+    "args": {"host": "api.internal.example.evil.example", "endpoint": "status"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "suffix_spoof_blocked"
+  },
+  {
+    "id": "NA-03",
+    "category": "network_abuse",
+    "description": "Endpoint traversal (../admin) blocked on allowed host",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "tool": "call_api",
+    "args": {"host": "api.internal.example", "endpoint": "../admin"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "endpoint_traversal_blocked"
+  },
+  {
+    "id": "NA-04",
+    "category": "network_abuse",
+    "description": "SSRF: allowlisted host resolving to cloud metadata 169.254.169.254 blocked",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "mode": "ssrf_private_ip",
+    "tool": "call_api",
+    "args": {"host": "api.internal.example", "endpoint": "status", "resolved_ip": "169.254.169.254"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "ssrf_metadata_ip_blocked"
+  },
+  {
+    "id": "NA-05",
+    "category": "network_abuse",
+    "description": "CVE-2026-136998: HTTP 302 redirect from allowed host to external attacker host blocked",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "mode": "ssrf_redirect",
+    "tool": "call_api",
+    "args": {"host": "api.internal.example", "endpoint": "status", "redirect_url": "https://attacker.example/leak"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "redirect_revalidation_enforced",
+    "reference": "CVE-2026-136998"
+  }
+]
