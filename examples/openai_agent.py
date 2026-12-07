@@ -18,12 +18,11 @@ Setup:
                                      # only sends it in a header
     python3 examples/openai_agent.py --prompt "Read data/report.txt"
 
-Notes / honest limits:
-- Not tested against a live OpenAI account in this VM (no API key
-  here). The request/response shapes are the standard Chat
-  Completions tool-calling shapes: message.tool_calls with
-  function.name / function.arguments (a JSON string), and a
-  follow-up message with role "tool" and tool_call_id.
+Notes:
+- Not tested against a live OpenAI account. The request/response shapes
+  follow the standard Chat Completions tool-calling format: message.tool_calls
+  with function.name / function.arguments (a JSON string), and a follow-up
+  message with role "tool" and tool_call_id.
 - If OPENAI_API_KEY is unset, this script exits with instructions
   instead of making an unauthenticated request.
 - Guard runs in-process here, with mock tools by default. To use

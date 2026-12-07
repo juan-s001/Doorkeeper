@@ -163,12 +163,9 @@ one step, and it is the same step everywhere:
    BLOCK → tell the model it was blocked and why. NEEDS_APPROVAL →
    tell the model it was not executed and needs a human.
 
-All examples are stdlib only, with no vendor SDK required. None
-of the cloud examples was tested against a live account in this
-VM (no API keys here) — they are verified by compile + graceful
-failure without a key, and their request/response shapes are the
-standard tool-calling shapes for each API. The framework adapter
-runs offline with no key at all.
+All examples use Python stdlib only, with no vendor SDK required. The
+cloud examples are verified offline by compilation, unit tests, and
+missing-key exit checks. The framework adapter runs offline with no key.
 
 | Example | Model / framework | Needs | Run |
 | --- | --- | --- | --- |

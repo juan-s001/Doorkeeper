@@ -53,26 +53,5 @@ honest FP/FN, and a real SSRF-checked `call_api`.
 6. Platform / Kubernetes hardening language and deployment
    patterns, from the original market research
 
-See `DESIGN.md` for the full design doc behind all of this.
-
-## Related terms — how people find this project
-
-GitHub and Google index this README, the repo name, its
-description, and its topics, so this section exists to say the
-quiet part plainly, in the words people actually search with:
-
-Doorkeeper is an **AI agent security** tool, an **LLM guardrail**
-for **tool calling / function calling**, a **policy gateway for
-agentic AI**, and a defence against **indirect prompt injection**
-and **prompt injection in tool output**. It covers **agent
-allowlisting, least-privilege tool access, rate limiting for AI
-agents, argument validation, output scanning and secret redaction,
-human-in-the-loop approval for destructive actions, and audit
-logging for AI agents** — in **Python, with no dependencies**,
-local-first, and compatible with **Ollama, LangChain-style agent
-loops, OpenAI tool calls, and Anthropic tool use** (via the
-same `guard.handle(key, tool, args)` step, not a vendor plugin).
-
-If you found this by searching one of those phrases, start at
-[Installation](installation.md#installation) and [Example usage](examples.md#example-usage).
+See `DESIGN.md` and `docs/ROADMAP.md` for design details and tracked issues.
 

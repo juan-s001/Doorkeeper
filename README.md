@@ -1,28 +1,19 @@
 [![CI](https://github.com/juan-s001/Doorkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/juan-s001/Doorkeeper/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/doorkeeper.svg)](https://pypi.org/project/doorkeeper/) [![Python](https://img.shields.io/pypi/pyversions/doorkeeper.svg)](https://pypi.org/project/doorkeeper/)
 
-# Doorkeeper — AI agent security gateway for LLM tool use
+# Doorkeeper
 
-> Python, stdlib-only policy gateway for LLM tool use, focused on
-> **eliminating classes of vulnerabilities, not just individual bugs**:
-> indirect prompt injection, unauthorised tool use, and destructive
-> tool calls, controlled through per-agent allowlists, rate limits,
-> argument validation, output scanning, and an audited approval flow.
+A Python stdlib-only policy gateway for LLM tool use. It enforces per-agent
+allowlists, sliding-window rate limits, argument validation, output scanning
+(indirect prompt injection and secret/PII redaction), and audited human
+approvals.
 
-A gate between an AI agent and its tools.
+When an agent requests a file read, command execution, database query, or
+API call, Doorkeeper validates the request before execution and scans tool
+output before returning it. Every decision (agent, tool, decision, reason)
+is logged to `audit.jsonl` or SQLite.
 
-*Formerly CallScreen (and Agent Guard before that) — renamed to Doorkeeper in Dec 2026.*
-
-An agent requests a file read, command execution, database query, or
-API call. Doorkeeper validates that request before the tool runs,
-and scans the tool's output before it returns to the agent. Every
-decision is audited — agent, tool, decision, reason — enabling
-data-driven review of what was allowed, what was blocked, and why.
-
-It is model-agnostic by design: it never calls a model itself, only
-guards the tool calls the model makes. It works with GPT, Claude,
-Gemini, or a local model via Ollama, and covers LLM agent guardrails,
-AI agent tool security, indirect prompt injection protection, and
-Python tool-use allowlisting.
+Doorkeeper is model-agnostic: it does not call an LLM itself, and works
+with OpenAI, Anthropic, Gemini, Ollama, LangChain, and MCP clients.
 
 **Docs:** [Installation](docs/installation.md) · [Quickstart](#quickstart--run-it-locally-in-under-a-minute) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Benchmarks](BENCHMARKS.md) · [Roadmap](docs/ROADMAP.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Multi-agent](docs/multi-agent.md) · [FAQ](docs/faq.md)
 
@@ -65,8 +56,7 @@ For every tool call, in order, failing closed at each step:
    written to `audit.jsonl`, enabling risk-based prioritisation and
    measurement of blocked versus approved actions.
 
-Decisions are only ever `ALLOW`, `BLOCK`, or `NEEDS_APPROVAL`. There is
-no silent fourth option.
+Every call resolves to `ALLOW`, `BLOCK`, or `NEEDS_APPROVAL`.
 
 ## Deterministic vs. probabilistic boundary
 
@@ -166,7 +156,7 @@ Demo agents (demo keys only — see [Security notes](docs/security.md#security-n
 - [CVE-2026-136998 & GHSA-9fqx-7xv3-gj58](docs/cve-2026-136998.md) — real-world vulnerability eval cases
 - [Hardened Docker deployment](docs/deployment.md) — non-root, read-only rootfs, and persistent audit config
 - [Security](docs/security.md) — pentest results and notes before sharing it
-- [Limitations and roadmap](docs/limitations-and-roadmap.md) — stated honestly
+- [Limitations and roadmap](docs/limitations-and-roadmap.md) — current limitations and planned work
 
 The full design is in [DESIGN.md](DESIGN.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 Policy templates are also listed in [TEMPLATES.md](TEMPLATES.md).

@@ -47,10 +47,9 @@ else:  # NEEDS_APPROVAL
     tell_human(decision["approval_id"])         # approve/reject in /admin
 ```
 
-The one rule that matters: **never run a tool on a BLOCK or
-NEEDS_APPROVAL, and never use tool output that did not come
-through the guard.** If you bypass the guard for "just this one
-call", the audit log is a lie and the control is theatre.
+The main rule: **never run a tool on a BLOCK or NEEDS_APPROVAL, and
+never use tool output that did not come through the guard.** Bypassing
+the guard for individual calls leaves gaps in the audit log.
 
 ### 2. As a library in your own agent code (recommended for real use)
 

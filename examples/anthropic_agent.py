@@ -20,13 +20,12 @@ Setup:
                                           # a header
     python3 examples/anthropic_agent.py --prompt "Read data/report.txt"
 
-Notes / honest limits:
-- Not tested against a live Anthropic account in this VM (no API
-  key here). The request/response shapes are the standard Messages
-  API shapes: tools with name/description/input_schema, content
-  blocks of type "tool_use" (id, name, input), and follow-up
-  user messages with type "tool_result" (tool_use_id, content,
-  is_error).
+Notes:
+- Not tested against a live Anthropic account. The request/response
+  shapes follow the standard Messages API format: tools with
+  name/description/input_schema, content blocks of type "tool_use"
+  (id, name, input), and follow-up user messages with type
+  "tool_result" (tool_use_id, content, is_error).
 - If ANTHROPIC_API_KEY is unset, this script exits with
   instructions instead of making an unauthenticated request.
 - Guard runs in-process here, with mock tools by default. To use

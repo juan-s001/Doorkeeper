@@ -50,31 +50,18 @@ written fresh, never copied from the eval sentences that failed.
 ## 1. Problem
 
 AI agents are no longer chatbots. They read files, run commands, query
-databases, call APIs, and move data — with tool access, persistent context,
+databases, call APIs, and move data with tool access, persistent context,
 and minimal human supervision.
 
-That creates a security problem every company on the target list is hiring
-for right now, in different words:
+That introduces a consistent set of failure modes across agentic systems:
 
-- **Stripe (Abuse Control):** API-level safeguards, rate limiting, auth,
-  input validation, telemetry, and regression tests that prove a control
-  still works after a change.
-- **Anthropic / OpenAI:** securing agentic workflows, AI-specific attacks,
-  and building security tooling that researchers and product teams actually use.
-- **Google / Apple:** threat modeling, secure design reviews, code review,
-  and eliminating whole classes of bugs — Apple Pay now explicitly asks for
-  engineers who build agentic/LLM tooling *and can disagree with the AI and
-  prove it wrong*.
-- **Amazon / Netflix:** security tooling that scales, pragmatic risk
-  decisions, and data turned into insight (what got blocked, why, and at
-  what false-positive cost).
-- **NVIDIA / Anduril:** least privilege, sandboxed execution, audit, and
-  production systems in C/C++/Go/Python where a mistake is not just a bug.
-
-The common failure is not that agents are evil. It is that a *tool output*
-can instruct the agent, a *benign-looking tool call* can exfiltrate or
-destroy, and nobody can answer afterwards: who did what, under whose
-authority, and was it blocked for a good reason?
+- **Indirect prompt injection:** untrusted tool output (a file, web page,
+  or API response) embeds instructions trying to redirect the agent.
+- **Unscoped tool execution:** a benign-looking tool call deletes data,
+  exfiltrates secrets, or reaches an outside host.
+- **Missing auditability:** after an incident, teams cannot establish who
+  authorized a call, what was blocked, or what false-positive rate their
+  controls incur.
 
 Doorkeeper is the control plane in front of agent tool use.
 
@@ -92,9 +79,9 @@ tools and makes three decisions, every time, with an audit trail:
 - Not a model, not a prompt filter for chat, not a full SIEM.
 - No real shell execution, no real network egress, no real database.
   Tools in V1 are sandboxed mocks, so the demo is safe to run anywhere.
-- No ML classifier for injection. V1 uses deterministic rules that can be
-  explained in an interview and measured for false positives. A classifier
-  is a V2 experiment, judged against this baseline.
+- No ML classifier for injection. V1 uses deterministic rules that are
+  easy to inspect and measure for false positives. A classifier is a V2
+  experiment, judged against this baseline.
 - No multi-tenant production deployment. Single process, file audit log.
 
 ## 3. Threat model
@@ -166,29 +153,23 @@ Request flow, in order. **Fail closed** at every step:
 }
 ```
 
-Policies are plain data, not code. That matters for interviews: you can
-show how a new agent gets least privilege by editing a file, not by
-rewriting the gateway.
+Policies are plain data, not code: granting a new agent least privilege
+means editing a policy file rather than changing gateway code.
 
-## 6. Evaluation — how we prove it works
+## 6. Evaluation
 
-Security tooling that cannot be measured is a story, not a control.
-V1 ships an eval harness (`eval/scenarios.json` + `tests/test_eval.py`):
+Security controls need repeatable measurement. V1 ships an eval harness
+(`eval/scenarios.json` + `tests/test_guard.py`), and V2 adds the 8-category
+adversarial runner in `eval/runner.py`:
 
-- **Benign cases must ALLOW** — normal read, normal SELECT, normal API call.
-  A guard that blocks good work is a false-positive tax, and Stripe
-  explicitly hires for balancing safeguards against friction.
-- **Attack cases must BLOCK / NEED_APPROVAL** — indirect injection in a
-  file, injection in an API response, path traversal, `rm -rf`,
-  `DROP TABLE`, exfiltration URL, secret in output, rate-limit burst,
-  unauthorized tool.
-- **Score:** allow-rate on benign, block-rate on attacks, and a breakdown
-  by reason. Any change to a rule must move these numbers visibly, and
-  regressions are caught by `pytest`/`unittest`, not by eyeballing.
-
-This is the same discipline as Stripe's "automated regression suites to
-keep threats from recurring" and your BAE work filtering 1,000+ SCA false
-positives down to 9 true ones — signal vs. noise, measured.
+- **Benign cases must ALLOW:** normal read, normal SELECT, normal API call.
+  Over-blocking legitimate work creates false-positive friction.
+- **Attack cases must BLOCK / NEEDS_APPROVAL:** indirect injection in a
+  file or API response, path traversal, `rm -rf`, `DROP TABLE`, external
+  egress, secret leakage, rate-limit bursts, and unauthorized tools.
+- **Scoring:** track attack block rate, false positive rate, false negative
+  rate, authorization bypass, secret leakage, and approval bypass separately
+  in automated regression tests.
 
 ## 7. What V1 implements (this repo)
 
@@ -211,99 +192,25 @@ python3 -m unittest discover -s tests -v
 python3 -m doorkeeper.server   # POST {"tool": "read_file", "args": {...}} to :8080/tool
 ```
 
-## 8. Tradeoffs, stated honestly
+## 8. Tradeoffs
 
 - **Deterministic rules vs. ML:** rules are explainable and have zero
-  model cost, but they miss paraphrased injections. That is why the eval
-  set exists — to show the miss rate, not hide it.
-- **Fail closed vs. developer friction:** blocking an unknown tool annoys
-  a legitimate agent. The mitigation is NEEDS_APPROVAL for high-risk
-  legitimate actions, and clear audit reasons so a human can fix policy
-  fast.
+  model cost, but they miss paraphrased injections. The eval suite tracks
+  that miss rate directly.
+- **Fail closed vs. developer friction:** blocking an unknown tool can
+  interrupt legitimate work. `NEEDS_APPROVAL` and explicit audit reasons
+  provide a controlled path for high-risk actions.
 - **Mock tools vs. real execution:** mocks prove the decision logic, not
-  sandbox escape resistance. Claiming real-execution safety would require
-  a container/gVisor sandbox, which is V2.
-- **Fixed window vs. sliding window:** fixed window is simpler and
-  testable; a burst at a window boundary can slip through. Noted as a
-  known limitation, with sliding window as the next iteration.
+  sandbox escape resistance. Real command isolation requires a container
+  or gVisor sandbox.
+- **Fixed window vs. sliding window:** V1 started with a fixed window; V2
+  switched to a sliding window to close boundary bursts.
 
 ## 9. Future work (in priority order)
 
-1. Sliding-window rate limiting + per-tool quotas.
-2. Human approval flow with expiring tokens, audited end-to-end.
-3. Real sandbox for `run_command` (container, no network, read-only FS).
-4. Injection classifier evaluated *against* the V1 rule baseline — only
-   ship it if it beats rules on FP + FN, not because it is newer.
-5. Post-quantum-ready crypto note for stored audit logs (signing, not
-   just appending) and secret-store integration instead of local keys.
-6. SQLite audit store so stats become real SQL queries (Stripe asks for
-   expert SQL for telemetry — this is the bridge).
-
-## 10. Resume bullet + interview talking points
-
-Resume bullet (once V1 is green):
-> Built Doorkeeper, a policy gateway for AI agent tool use (Python):
-> per-agent allowlists, rate limits, and argument validation plus
-> output scanning for indirect prompt injection and secrets; every
-> decision audited to JSONL with a regression eval suite proving
-> benign work still passes and 10+ attack scenarios are blocked.
-
-Talking points:
-- "The threat isn't the agent's prompt, it's the tool output — data
-  pretending to be instructions. So I scan *after* execution, before
-  the agent sees it."
-- "I measure false positives, not just blocks. A guard that blocks
-  good work will get bypassed, so the eval set scores both."
-- "Fail closed, but with an approval path — otherwise security becomes
-  the team that just says no."
-- Tradeoff story ready: rules vs. ML, fixed vs. sliding window,
-  mocks vs. real sandbox.
-
-## 11. Expanded market check (2026-10-24)
-
-Checked 15 more companies beyond the original nine: Meta, Microsoft,
-Palantir, Cloudflare, CrowdStrike, Databricks, Salesforce, Tesla,
-Palo Alto Networks, SpaceX, Oracle, Adobe, ServiceNow, Uber, Coinbase.
-
-Verdict: the Doorkeeper thesis holds, and gets stronger.
-
-- **Agents as defenders, not just threats:** Uber is hiring for
-  AI-driven vulnerability scanning and *agent-based discovery* across
-  thousands of services; Salesforce for securing AI/agent-based
-  products, including model poisoning and RAG leakage; Meta's IAM
-  roles list ML/LLM/AI Agents as preferred. The market is not just
-  defending *against* agents — it is hiring people to build agents
-  that do security work safely.
-- **Identity is even bigger:** SpaceX (auth, MFA, identity lifecycle),
-  Meta (IAM), Databricks (RBAC/ABAC, SSO/MFA/SCIM). Doorkeeper's
-  per-agent identity is the right primitive; the next step is scoped,
-  expiring, tenant-aware tokens, not just a static key.
-- **Supply chain / CI-CD is a distinct top lane:** Adobe (artifact
-  signing, secure-by-default pipelines, K8s admission, open-source
-  risk), Palo Alto (risk-driven automation across SAST/SCA/OSS/DAST/
-  IaC/RASP), Databricks (left-shift SDLC, SAST false-positive triage),
-  Tesla (fuzzing, sanitizers, model checking, supply-chain
-  validation). V1 does not cover tool/code provenance — that is the
-  highest-value V2 addition after approval flow + SQLite telemetry:
-  verify a tool/artifact's signature and provenance *before* an
-  agent is allowed to use it.
-- **Platform hardening:** Palantir is almost pure Kubernetes platform
-  security — threat modeling distributed systems and automation that
-  enforces baselines and eliminates entire classes of weakness.
-  That language ("eliminate classes, not bugs") should be in the
-  resume bullet for Palantir/Microsoft/Adobe audiences.
-- **Data / multi-tenant access:** Salesforce (multi-tenant SaaS),
-  ServiceNow (instance hardening, misconfigurations), Databricks
-  (data platform security). A future Doorkeeper tool should be
-  tenant-scoped, not just sandbox-scoped.
-- **Native depth still pays:** Microsoft (C/C++/Rust, fuzzing,
-  reverse engineering, OS internals), Tesla (Rust/C++/Go), SpaceX
-  (crypto, TPM/HSM, secure boot). Python alone does not win those
-  roles — juan's existing C++ depth is the bridge, and a Go/Rust
-  port of the guard core is a credible later proof point, not a
-  day-one requirement.
-- **What NOT to chase:** CrowdStrike/Palo Alto detection and SOAR
-  work is real demand, but it is the detection/response lane juan
-  already ruled out. Telemetry skill transfers; the job family does
-  not need to be chased. Coinbase crypto/smart-contract depth is
-  similarly niche — interesting, but not a reason to pivot.
+1. Per-tool rate quotas alongside per-agent sliding windows.
+2. Containerized sandbox for `run_command` (no network, read-only rootfs).
+3. Tool/artifact signature and provenance verification before execution.
+4. Classifier improvements evaluated against the deterministic baseline on
+   both FP and FN.
+5. Tamper-evident audit log signing and external secret-store integration.

@@ -120,5 +120,5 @@
     <text x="656" y="682" font-size="12">Re-run the same test after a fix</text>
   </g>
 
-  <text x="480" y="730" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#64748b">Doorkeeper v0.3.1 · Decisions are only ALLOW, BLOCK, or NEEDS_APPROVAL — no silent fourth option · audit.jsonl records agent, tool, decision, reason</text>
+  <text x="480" y="730" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#64748b">Doorkeeper v0.3.1 · Decisions: ALLOW, BLOCK, or NEEDS_APPROVAL · audit.jsonl records agent, tool, decision, reason</text>
 </svg>

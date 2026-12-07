@@ -29,9 +29,8 @@ This is deliberately boring and narrow, not a general shell:
     that changes between the check and the connect (a DNS-rebinding
     race) is not fully pinned to one IP. A fully pinned client
     (connect to the checked IP with the original hostname for
-    TLS/SNI) is the next step, not a claim made here. No live
-    external fetch was tested in this VM (no public test host
-    here); the protections are unit-tested with mocked DNS/HTTP.
+    TLS/SNI) is the next step. Live external fetches are not run in CI;
+    the SSRF protections are unit-tested with mocked DNS and HTTP.
 
 Usage:
     from doorkeeper.guard import Guard

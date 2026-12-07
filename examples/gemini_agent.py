@@ -18,12 +18,11 @@ Setup:
                                       # only sends it in a header
     python3 examples/gemini_agent.py --prompt "Read data/report.txt"
 
-Notes / honest limits:
-- Not tested against a live Gemini account in this VM (no API key here).
-  The request/response shapes are the standard Gemini v1beta
-  generateContent shapes: tools.functionDeclarations, model parts with
-  functionCall (name, args), and follow-up user parts with
-  functionResponse (name, response).
+Notes:
+- Not tested against a live Gemini account. The request/response shapes
+  follow the standard Gemini v1beta generateContent format:
+  tools.functionDeclarations, model parts with functionCall (name, args),
+  and follow-up user parts with functionResponse (name, response).
 - If GEMINI_API_KEY is unset, this script exits with instructions
   instead of making an unauthenticated request.
 - Guard runs in-process here, with mock tools by default. Pass --real-tools
