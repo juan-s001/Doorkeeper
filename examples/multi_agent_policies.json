@@ -1,0 +1,37 @@
+{
+  "policies": [
+    {
+      "agent_id": "research-agent",
+      "key": "key-research-readonly",
+      "allowed_tools": ["read_file", "query_db", "call_api"],
+      "rate_limit_per_minute": 30,
+      "requires_approval_for_high_risk": true,
+      "allowed_hosts": ["api.internal.example"],
+      "allowed_tables": ["findings"],
+      "sandbox_root": "data/research/",
+      "tenant_id": "research"
+    },
+    {
+      "agent_id": "database-agent",
+      "key": "key-database-approved",
+      "allowed_tools": ["query_db"],
+      "rate_limit_per_minute": 20,
+      "requires_approval_for_high_risk": true,
+      "allowed_hosts": [],
+      "allowed_tables": ["findings", "audit_summary"],
+      "sandbox_root": "data/database/",
+      "tenant_id": "database"
+    },
+    {
+      "agent_id": "ops-agent",
+      "key": "key-ops-restricted",
+      "allowed_tools": ["read_file", "run_command"],
+      "rate_limit_per_minute": 10,
+      "requires_approval_for_high_risk": true,
+      "allowed_hosts": [],
+      "allowed_tables": [],
+      "sandbox_root": "data/ops/",
+      "tenant_id": "ops"
+    }
+  ]
+}
