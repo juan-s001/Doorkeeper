@@ -24,7 +24,7 @@ Gemini, or a local model via Ollama, and covers LLM agent guardrails,
 AI agent tool security, indirect prompt injection protection, and
 Python tool-use allowlisting.
 
-**Docs:** [Installation](docs/installation.md) · [Quickstart](#quickstart--run-it-locally-in-under-a-minute) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Logs and tests](docs/logs-and-tests.md) · [FAQ](docs/faq.md) · [Limitations and roadmap](docs/limitations-and-roadmap.md)
+**Docs:** [Installation](docs/installation.md) · [Quickstart](#quickstart--run-it-locally-in-under-a-minute) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Benchmarks](BENCHMARKS.md) · [Roadmap](docs/ROADMAP.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Multi-agent](docs/multi-agent.md) · [FAQ](docs/faq.md)
 
 ![Doorkeeper demo](https://raw.githubusercontent.com/juan-s001/Doorkeeper/v0.3.1/docs/demo.gif)
 
@@ -67,6 +67,13 @@ For every tool call, in order, failing closed at each step:
 
 Decisions are only ever `ALLOW`, `BLOCK`, or `NEEDS_APPROVAL`. There is
 no silent fourth option.
+
+## Deterministic vs. probabilistic boundary
+
+Doorkeeper enforces a strict separation between **deterministic controls** and **probabilistic detection**:
+
+- **Deterministic (hard boundary):** Agent authentication, key expiry, tool allowlists, per-agent/per-tool sliding-window rate limits, path/command/SQL-table/host validation, SSRF IP checks, and human approvals never depend on LLM judgment or ML classifiers. Even if an output scanner misses an injection, unauthorized tools, traversals, external hosts, and destructive actions still cannot execute (`tests/test_security_suite.py`).
+- **Probabilistic (defense in depth):** The opt-in Naive Bayes injection classifier (`SCANNER=classifier`) only inspects tool outputs after deterministic checks pass, and any classifier error falls back fail-closed to the deterministic regex scanner.
 
 ## Architecture
 
@@ -149,10 +156,15 @@ Demo agents (demo keys only — see [Security notes](docs/security.md#security-n
 
 ## Learn more
 
+- [Benchmarks](BENCHMARKS.md) — 6 separate security effectiveness metrics + P50/P95/P99 gateway latency
+- [Roadmap](docs/ROADMAP.md) — P0/P1/P2 roadmap, success criteria, and tracked issues
 - [How to use](docs/usage.md) — as an HTTP server, as a library, and in the admin UI
 - [Configuration](docs/configuration.md) — environment variables and policies
 - [Policy templates](docs/templates.md) — start from a template, then customise it
-- [Examples](docs/examples.md) — code examples, use cases, Ollama / OpenAI / Anthropic
+- [Examples](docs/examples.md) — Ollama / OpenAI / Anthropic / Gemini, multi-agent, and Antigravity MCP + hooks
+- [Multi-agent isolation](docs/multi-agent.md) — 3-agent centralized policy config and tests
+- [CVE-2026-136998 & GHSA-9fqx-7xv3-gj58](docs/cve-2026-136998.md) — real-world vulnerability eval cases
+- [Hardened Docker deployment](docs/deployment.md) — non-root, read-only rootfs, and persistent audit config
 - [Security](docs/security.md) — pentest results and notes before sharing it
 - [Limitations and roadmap](docs/limitations-and-roadmap.md) — stated honestly
 
