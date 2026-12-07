@@ -1,0 +1,35 @@
+name: Security Evaluation
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  security-evaluation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit and security regression tests
+        run: python3 -m unittest tests/test_*.py -v
+      - name: Run adversarial evaluation suite (strict invariants)
+        run: python3 -m eval.runner --strict
+      - name: Run deterministic seeded fuzzer
+        run: python3 -m doorkeeper.fuzz --iterations 2000 --seed 42
+      - name: Run scanner baseline evaluations
+        run: |
+          python3 eval/scanner_eval.py
+          python3 eval/classifier_eval.py
+      - name: Upload evaluation report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-eval-results
+          path: |
+            eval/results/latest.json
+            eval/results/latest.md
