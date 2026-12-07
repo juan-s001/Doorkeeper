@@ -1,0 +1,70 @@
+{
+  "metadata": {
+    "python": "3.12.0",
+    "os": "Darwin arm64",
+    "iterations": 2000,
+    "generated_at_utc": "2026-12-06T23:52:00Z"
+  },
+  "benchmarks": [
+    {
+      "name": "Baseline (unguarded tools.execute)",
+      "iterations": 2000,
+      "p50_us": 0.79,
+      "p95_us": 0.88,
+      "p99_us": 0.92,
+      "mean_us": 0.81,
+      "throughput_rps": 398449.4,
+      "cpu_seconds": 0.005,
+      "peak_alloc_kb": 62.79,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config A: Basic Enforcement (validate, audit_allow=False)",
+      "iterations": 2000,
+      "p50_us": 206.62,
+      "p95_us": 225.83,
+      "p99_us": 267.67,
+      "mean_us": 210.2,
+      "throughput_rps": 4724.9,
+      "cpu_seconds": 0.4225,
+      "peak_alloc_kb": 191.78,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config B: Full Request Inspection (validate + rate/SQL/path/host + in-mem audit)",
+      "iterations": 2000,
+      "p50_us": 36.38,
+      "p95_us": 220.79,
+      "p99_us": 237.83,
+      "mean_us": 88.75,
+      "throughput_rps": 11092.1,
+      "cpu_seconds": 0.18,
+      "peak_alloc_kb": 192.73,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config C (regex): Full Pipeline (handle + regex scan + JSONL AuditLog)",
+      "iterations": 2000,
+      "p50_us": 358.17,
+      "p95_us": 406.79,
+      "p99_us": 503.08,
+      "mean_us": 365.69,
+      "throughput_rps": 2721.2,
+      "cpu_seconds": 0.7329,
+      "peak_alloc_kb": 195.54,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config C (classifier): Full Pipeline (handle + NB classifier + JSONL AuditLog)",
+      "iterations": 2000,
+      "p50_us": 469.29,
+      "p95_us": 542.54,
+      "p99_us": 615.54,
+      "mean_us": 479.2,
+      "throughput_rps": 2079.0,
+      "cpu_seconds": 0.9602,
+      "peak_alloc_kb": 196.16,
+      "error_rate": 0.0
+    }
+  ]
+}
