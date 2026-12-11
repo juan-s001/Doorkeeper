@@ -34,18 +34,19 @@ Notes:
   forever on a blocked call.
 """
 import argparse
+import http.client
 import json
 import os
+import ssl
 import sys
-import urllib.request
-import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from doorkeeper.guard import Guard
 
-OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+OPENAI_HOST = "api.openai.com"
+OPENAI_PATH = "/v1/chat/completions"
 MAX_TURNS = 5
 
 TOOLS = [
@@ -71,22 +72,26 @@ TOOLS = [
 
 
 def call_openai(api_key, model, messages):
-    req = urllib.request.Request(
-        OPENAI_URL,
-        data=json.dumps({"model": model, "messages": messages,
-                         "tools": TOOLS}).encode(),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {api_key}"},
+    body = json.dumps({"model": model, "messages": messages,
+                       "tools": TOOLS}).encode()
+    headers = {"Content-Type": "application/json",
+               "Authorization": f"Bearer {api_key}"}
+    conn = http.client.HTTPSConnection(
+        OPENAI_HOST, timeout=120, context=ssl.create_default_context()
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        print(f"OpenAI request failed: HTTP {e.code} — {e.read().decode(errors='replace')[:500]}")
-        raise SystemExit(1)
-    except urllib.error.URLError as e:
+        conn.request("POST", OPENAI_PATH, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            print(f"OpenAI request failed: HTTP {resp.status} — {raw.decode(errors='replace')[:500]}")
+            raise SystemExit(1)
+        return json.loads(raw)
+    except (http.client.HTTPException, OSError) as e:
         print(f"OpenAI not reachable: {e}")
         raise SystemExit(1)
+    finally:
+        conn.close()
 
 
 def main():

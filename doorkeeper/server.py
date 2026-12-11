@@ -68,12 +68,27 @@ elif POLICIES_PATH:
 _ADMIN_HTML = Path(__file__).parent / "admin.html"
 
 
+DEFAULT_CSP = "default-src 'none'; frame-ancestors 'none'"
+ADMIN_UI_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+)
+
+
 class Handler(BaseHTTPRequestHandler):
+    def end_headers(self):
+        csp = getattr(self, "_csp_override", DEFAULT_CSP)
+        self._csp_override = DEFAULT_CSP
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", csp)
+        super().end_headers()
+
     def _send_json(self, code, obj):
         payload = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -128,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = html.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._csp_override = ADMIN_UI_CSP
             self.end_headers()
             self.wfile.write(payload)
             return

@@ -41,17 +41,19 @@ Notes / honest limits:
   after re-validating policy — see the approval flow in the README.
 """
 import argparse
+import http.client
 import json
 import sys
-import urllib.request
-import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from doorkeeper.guard import Guard
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
+OLLAMA_HOST = "127.0.0.1"
+OLLAMA_PORT = 11434
+OLLAMA_PATH = "/api/chat"
+OLLAMA_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}{OLLAMA_PATH}"
 MAX_TURNS = 5
 
 TOOLS = [
@@ -77,19 +79,24 @@ TOOLS = [
 
 
 def call_ollama(model, messages):
-    req = urllib.request.Request(
-        OLLAMA_URL,
-        data=json.dumps({"model": model, "messages": messages,
-                         "tools": TOOLS, "stream": False}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+    body = json.dumps({"model": model, "messages": messages,
+                       "tools": TOOLS, "stream": False}).encode()
+    headers = {"Content-Type": "application/json"}
+    conn = http.client.HTTPConnection(OLLAMA_HOST, OLLAMA_PORT, timeout=120)
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read())
-    except urllib.error.URLError as e:
+        conn.request("POST", OLLAMA_PATH, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            print(f"Ollama request failed: HTTP {resp.status} — {raw.decode(errors='replace')[:500]}")
+            raise SystemExit(1)
+        return json.loads(raw)
+    except (http.client.HTTPException, OSError) as e:
         print(f"Ollama not reachable at {OLLAMA_URL}: {e}")
         print("Start it with: ollama serve   (and pull a tool-capable model first)")
         raise SystemExit(1)
+    finally:
+        conn.close()
 
 
 def main():

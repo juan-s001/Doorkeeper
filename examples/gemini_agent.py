@@ -33,12 +33,12 @@ Notes:
   a blocked call.
 """
 import argparse
+import http.client
 import json
 import os
+import ssl
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -50,31 +50,36 @@ from doorkeeper.integrations.gemini import (
     make_gemini_tools,
 )
 
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_HOST = "generativelanguage.googleapis.com"
+GEMINI_PATH_PREFIX = "/v1beta/models"
 MAX_TURNS = 5
 TOOLS = make_gemini_tools(("read_file", "query_db"))
 
 
 def call_gemini(api_key, model, contents):
     model_quoted = urllib.parse.quote(model, safe="")
-    url = f"{GEMINI_API_BASE}/{model_quoted}:generateContent"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps({"contents": contents, "tools": TOOLS}).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
+    path = f"{GEMINI_PATH_PREFIX}/{model_quoted}:generateContent"
+    body = json.dumps({"contents": contents, "tools": TOOLS}).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    conn = http.client.HTTPSConnection(
+        GEMINI_HOST, timeout=120, context=ssl.create_default_context()
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        print(f"Gemini request failed: HTTP {e.code} — {e.read().decode(errors='replace')[:500]}")
-        raise SystemExit(1)
-    except urllib.error.URLError as e:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            print(f"Gemini request failed: HTTP {resp.status} — {raw.decode(errors='replace')[:500]}")
+            raise SystemExit(1)
+        return json.loads(raw)
+    except (http.client.HTTPException, OSError) as e:
         print(f"Gemini not reachable: {e}")
         raise SystemExit(1)
+    finally:
+        conn.close()
 
 
 def _extract_text(response_data):

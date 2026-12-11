@@ -37,18 +37,19 @@ Notes:
   forever on a blocked call.
 """
 import argparse
+import http.client
 import json
 import os
+import ssl
 import sys
-import urllib.request
-import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from doorkeeper.guard import Guard
 
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_HOST = "api.anthropic.com"
+ANTHROPIC_PATH = "/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_TURNS = 5
 
@@ -69,23 +70,27 @@ TOOLS = [
 
 
 def call_anthropic(api_key, model, messages):
-    req = urllib.request.Request(
-        ANTHROPIC_URL,
-        data=json.dumps({"model": model, "max_tokens": 1024,
-                         "messages": messages, "tools": TOOLS}).encode(),
-        headers={"Content-Type": "application/json",
-                 "x-api-key": api_key,
-                 "anthropic-version": ANTHROPIC_VERSION},
+    body = json.dumps({"model": model, "max_tokens": 1024,
+                       "messages": messages, "tools": TOOLS}).encode()
+    headers = {"Content-Type": "application/json",
+               "x-api-key": api_key,
+               "anthropic-version": ANTHROPIC_VERSION}
+    conn = http.client.HTTPSConnection(
+        ANTHROPIC_HOST, timeout=120, context=ssl.create_default_context()
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        print(f"Anthropic request failed: HTTP {e.code} — {e.read().decode(errors='replace')[:500]}")
-        raise SystemExit(1)
-    except urllib.error.URLError as e:
+        conn.request("POST", ANTHROPIC_PATH, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            print(f"Anthropic request failed: HTTP {resp.status} — {raw.decode(errors='replace')[:500]}")
+            raise SystemExit(1)
+        return json.loads(raw)
+    except (http.client.HTTPException, OSError) as e:
         print(f"Anthropic not reachable: {e}")
         raise SystemExit(1)
+    finally:
+        conn.close()
 
 
 def main():
