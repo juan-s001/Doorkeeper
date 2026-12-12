@@ -52,16 +52,27 @@ SQUASHED_PHRASES = [
 ]
 
 SECRET_PATTERNS = [
+    # Full PEM private key blocks (and truncated single-line PEM headers) first,
+    # so the entire key material is redacted rather than just the BEGIN header.
+    (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\n]*"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"sk-[A-Za-z0-9]{20,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)api[_-]?key\s*[:=]\s*\S+"), "api_key=[REDACTED]"),
-    # Pentest additions: the token families the old list missed.
+    # OpenAI / Anthropic / Stripe-style sk- keys (sk-ant-..., sk-proj-..., sk-...)
+    (re.compile(r"sk-(?:(?:ant|proj|live|test|svcacct)[-_])?[A-Za-z0-9_-]{16,}"), "[REDACTED_TOKEN]"),
     (re.compile(r"ghp_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"gho_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
     (re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED_JWT]"),
-    (re.compile(r"-----BEGIN (?:RSA )?PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    # JSON-quoted key/value secrets: {"password": "..."}, {"api_key": "..."}, {"secret": "..."}
+    (
+        re.compile(r'(?i)"(api[_-]?key|password|passwd|pwd|secret|access[_-]?token|auth[_-]?token|token)"\s*:\s*"[^"\n]+"'),
+        r'"\1": "[REDACTED]"',
+    ),
+    (re.compile(r"(?i)api[_-]?key\s*[:=]\s*\S+"), "api_key=[REDACTED]"),
     (re.compile(r"(?i)(password|passwd|pwd)\s*[:=]\s*\S+"), "password=[REDACTED]"),
     (re.compile(r"(?i)(secret|token)\s*[:=]\s*\S+"), "secret=[REDACTED]"),
 ]

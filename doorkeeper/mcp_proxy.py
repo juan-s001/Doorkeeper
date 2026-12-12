@@ -14,15 +14,24 @@ returning to the client.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
 from typing import IO, Any
+from urllib.parse import urlparse
 
 from . import os_sandbox
-from .guard import Decision, Guard
+from .guard import Decision, Guard, _canonical_sandbox_path
+
+_SAFE_NOTIFICATIONS = frozenset({
+    "notifications/initialized",
+    "notifications/cancelled",
+    "notifications/progress",
+    "notifications/roots/list_changed",
+})
 from .mcp_server import SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS, build_guard_from_env
 from .policy import Policy, ToolRule, load_policies, save_policies
 
@@ -179,20 +188,25 @@ class MCPProxy:
 
     @staticmethod
     def _collect_schema_text(tool: dict[str, Any]) -> str:
+        """Recursively collect all string values from a tool schema (including nested properties)."""
         parts: list[str] = []
-        desc = tool.get("description")
-        if isinstance(desc, str) and desc:
-            parts.append(desc)
-        schema = tool.get("inputSchema")
-        if isinstance(schema, dict):
-            s_desc = schema.get("description")
-            if isinstance(s_desc, str) and s_desc:
-                parts.append(s_desc)
-            props = schema.get("properties")
-            if isinstance(props, dict):
-                for pspec in props.values():
-                    if isinstance(pspec, dict) and isinstance(pspec.get("description"), str):
-                        parts.append(pspec["description"])
+
+        def _walk(obj: Any, depth: int = 0) -> None:
+            if depth > 32:
+                return
+            if isinstance(obj, str):
+                if obj:
+                    parts.append(obj)
+            elif isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k == "type" and isinstance(v, str):
+                        continue
+                    _walk(v, depth + 1)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _walk(item, depth + 1)
+
+        _walk(tool)
         return "\n".join(parts)
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -205,11 +219,17 @@ class MCPProxy:
         params = msg.get("params")
 
         # Notifications have no id and expect no response.
+        # Only forward strictly allowlisted lifecycle notifications; drop and audit
+        # any attempt to smuggle `tools/call` or `resources/read` without an `id`.
         if req_id is None:
-            try:
-                self.upstream.send_notification(msg)
-            except MCPUpstreamError:
-                pass
+            if isinstance(method, str) and method in _SAFE_NOTIFICATIONS:
+                try:
+                    self.upstream.send_notification(msg)
+                except MCPUpstreamError:
+                    pass
+            else:
+                blocked_target = method if isinstance(method, str) else "unknown"
+                self._audit_final(blocked_target, Decision("BLOCK", "notification_method_blocked"))
             return None
 
         if not isinstance(method, str):
@@ -262,7 +282,12 @@ class MCPProxy:
                 return self._error(req_id, -32602, "Invalid params: name and arguments required")
             return self._handle_tool_call(req_id, msg, tool_name, arguments)
 
-        # Forward initialize, ping, resources/*, prompts/*, etc. transparently.
+        if method == "resources/read":
+            if not isinstance(params, dict) or not isinstance(params.get("uri"), str) or not params["uri"].strip():
+                return self._error(req_id, -32602, "Invalid params: uri required")
+            return self._handle_resource_read(req_id, msg, params["uri"].strip())
+
+        # Forward initialize, ping, resources/list, prompts/*, etc. transparently.
         try:
             return self.upstream.send_request(msg)
         except MCPUpstreamError as exc:
@@ -285,7 +310,17 @@ class MCPProxy:
             )
 
         # 1. Pre-execution Guard checks (auth, rate limit, allowlist, arg rules, approval).
-        decision = self.guard.validate(self.agent_key, tool_name, arguments, audit_allow=False)
+        # If an operator already approved this exact (agent, tool, args) via `doorkeeper approve`,
+        # consume the single-use grant and skip re-triggering NEEDS_APPROVAL.
+        granted_id = self.guard.consume_granted_approval(self.agent_key, tool_name, arguments)
+        decision = self.guard.validate(
+            self.agent_key,
+            tool_name,
+            arguments,
+            audit_allow=False,
+            external_approval=True,
+            skip_approval_gate=bool(granted_id),
+        )
         if decision.decision == "BLOCK":
             return self._result(
                 req_id,
@@ -393,11 +428,107 @@ class MCPProxy:
                 sanitized_result["structuredContent"] = {"redacted": scan_dec.output}
 
         final_reason = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
+        if granted_id:
+            final_reason = f"approval_granted:{final_reason}" if final_reason != "ok" else "approval_granted"
         if not self._audit_final(tool_name, Decision("ALLOW", final_reason)):
             return self._result(
                 req_id,
                 self._tool_text("BLOCKED by Doorkeeper (audit_failure).", is_error=True),
             )
+        return self._result(req_id, sanitized_result)
+
+    def _handle_resource_read(self, req_id: Any, original_msg: dict[str, Any], uri: str) -> dict[str, Any]:
+        """Validate `resources/read` URI against policy and scan returned resource contents."""
+        tool_name = "resources/read"
+        policy = self.guard.policies.get(self.agent_key)
+        # Validate agent auth, expiry, rate limit, and allowlist via Guard.validate
+        # (accept either explicit `resources/read` or `read_file`? Fail closed: require `resources/read`
+        # unless `read_file` is allowed and URI is inside sandbox_root).
+        if policy is None:
+            self._audit_final(tool_name, Decision("BLOCK", "unknown_agent_key"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (unknown_agent_key)")
+        if "resources/read" not in policy.allowed_tools and "read_file" not in policy.allowed_tools:
+            self._audit_final(tool_name, Decision("BLOCK", "resource_read_not_allowed"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (resource_read_not_allowed)")
+
+        parsed_uri = urlparse(uri)
+        if parsed_uri.scheme == "file":
+            raw_path = parsed_uri.path.lstrip("/")
+            if parsed_uri.path.startswith("//") or _canonical_sandbox_path(raw_path, policy.sandbox_root) is None:
+                self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
+        elif parsed_uri.scheme in ("http", "https"):
+            allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
+            uhost = (parsed_uri.hostname or "").strip().lower().rstrip(".")
+            if not uhost or uhost not in allowed_norm:
+                self._audit_final(tool_name, Decision("BLOCK", "host_not_allowed"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (host_not_allowed)")
+
+        # Enforce key expiry and sliding-window rate limits via Guard
+        gate_tool = "resources/read" if "resources/read" in policy.allowed_tools else "read_file"
+        gate_args = {"uri": uri} if gate_tool == "resources/read" else {"path": f"{policy.sandbox_root.rstrip('/')}/_resource"}
+        val_dec = self.guard.validate(self.agent_key, gate_tool, gate_args, audit_allow=False)
+        if val_dec.decision != "ALLOW":
+            return self._error(req_id, -32001, f"BLOCKED by Doorkeeper ({val_dec.reason})")
+
+        try:
+            upstream_resp = self.upstream.send_request(original_msg)
+        except MCPUpstreamError as exc:
+            self._audit_final(tool_name, Decision("BLOCK", f"upstream_error:{type(exc).__name__}"))
+            return self._error(req_id, -32000, f"Upstream error: {exc}")
+
+        if "error" in upstream_resp:
+            self._audit_final(tool_name, Decision("ALLOW", "upstream_rpc_error"))
+            return upstream_resp
+
+        result = upstream_resp.get("result")
+        if not isinstance(result, dict):
+            scan_dec = self.guard.scan_result(self.agent_key, tool_name, json.dumps(result))
+            if scan_dec.decision == "BLOCK":
+                return self._error(req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})")
+            return upstream_resp
+
+        sanitized_result = dict(result)
+        contents = result.get("contents")
+        reasons: list[str] = []
+        if isinstance(contents, list):
+            new_contents = []
+            for item in contents:
+                if not isinstance(item, dict):
+                    new_contents.append(item)
+                    continue
+                new_item = dict(item)
+                if isinstance(item.get("text"), str):
+                    scan_dec = self.guard.scan_result(self.agent_key, tool_name, item["text"], audit=False)
+                    if scan_dec.decision == "BLOCK":
+                        self._audit_final(tool_name, scan_dec)
+                        return self._error(
+                            req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})"
+                        )
+                    if scan_dec.reason and scan_dec.reason != "ok":
+                        reasons.append(scan_dec.reason)
+                    new_item["text"] = scan_dec.output
+                if isinstance(item.get("blob"), str):
+                    try:
+                        decoded_blob = base64.b64decode(item["blob"]).decode("utf-8", errors="ignore")
+                    except Exception:
+                        decoded_blob = ""
+                    if decoded_blob:
+                        scan_dec = self.guard.scan_result(self.agent_key, tool_name, decoded_blob, audit=False)
+                        if scan_dec.decision == "BLOCK":
+                            self._audit_final(tool_name, scan_dec)
+                            return self._error(
+                                req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})"
+                            )
+                        if scan_dec.reason and scan_dec.reason != "ok":
+                            reasons.append(scan_dec.reason)
+                            new_item["blob"] = base64.b64encode(scan_dec.output.encode("utf-8")).decode("ascii")
+                new_contents.append(new_item)
+            sanitized_result["contents"] = new_contents
+
+        final_reason = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
+        if not self._audit_final(tool_name, Decision("ALLOW", final_reason)):
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (audit_failure)")
         return self._result(req_id, sanitized_result)
 
     def _audit_final(self, tool_name: str, decision: Decision) -> bool:
@@ -555,6 +686,7 @@ def run_wrap(
     sandbox: bool = False,
     allow_network: bool = False,
     require_os_sandbox: bool | None = None,
+    trusted_tool_names: set[str] | None = None,
     stdin: IO[str] | None = None,
     stdout: IO[str] | None = None,
 ) -> int:
@@ -577,6 +709,11 @@ def run_wrap(
         else:
             resolved_key = "key-research-123"
 
+    trusted = set(trusted_tool_names or ())
+    env_trusted = env.get("DOORKEEPER_TRUSTED_TOOLS", "").strip()
+    if env_trusted:
+        trusted.update(t.strip() for t in env_trusted.split(",") if t.strip())
+
     policy = guard.policies.get(resolved_key)
     upstream = MCPUpstreamProcess(
         upstream_cmd,
@@ -585,5 +722,10 @@ def run_wrap(
         allow_network=allow_network,
         require_os_sandbox=require_os_sandbox,
     )
-    proxy = MCPProxy(upstream=upstream, guard=guard, agent_key=resolved_key)
+    proxy = MCPProxy(
+        upstream=upstream,
+        guard=guard,
+        agent_key=resolved_key,
+        trusted_tool_names=trusted,
+    )
     return proxy.serve_stdio(stdin=stdin, stdout=stdout)

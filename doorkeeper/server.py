@@ -31,6 +31,7 @@ SCANNER (regex|classifier, default regex — classifier is opt-in only).
 import hmac
 import json
 import os
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -92,22 +93,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _admin_ok(self):
-        # Pentest fix (critical, Docker): the old code returned True
-        # whenever ADMIN_KEY was unset — and the Dockerfile binds
-        # 0.0.0.0, so /admin/policies leaked keys and /admin/policies
-        # POST let anyone create a full policy, to anyone who could
-        # reach the published port. Now: with ADMIN_KEY set, it is
-        # required; without it, admin is only open when the server
-        # itself binds loopback (local dev). Binding 0.0.0.0 without
-        # ADMIN_KEY disables admin entirely (403), it does not open it.
-        if ADMIN_KEY:
-            # Constant-time comparison: a plain == leaks, via timing,
-            # how many leading characters of a guessed key were right.
-            return hmac.compare_digest(
-                self.headers.get("X-Admin-Key", "").encode(),
-                ADMIN_KEY.encode())
-        return HOST in LOOPBACK_HOSTS
+    def _host_and_origin_ok(self) -> bool:
+        """Reject DNS-rebinding Host headers and cross-site Origin/Sec-Fetch-Site requests."""
+        allowed_hosts = {HOST.lower(), "127.0.0.1", "localhost", "::1", "[::1]"}
+        raw_host = (self.headers.get("Host") or "").strip()
+        if raw_host:
+            parsed_host = urlparse(f"http://{raw_host}")
+            hname = (parsed_host.hostname or "").lower()
+            if hname not in allowed_hosts:
+                return False
+
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site == "cross-site":
+            return False
+
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            if origin.lower() == "null":
+                return False
+            parsed_origin = urlparse(origin)
+            ohost = (parsed_origin.hostname or "").lower()
+            oport = parsed_origin.port or (443 if parsed_origin.scheme == "https" else 80)
+            if ohost not in allowed_hosts or oport != PORT:
+                return False
+        return True
+
+    def _admin_ok(self, *, require_json_ct: bool = False):
+        """Require valid X-Admin-Key (even on localhost) plus Host/Origin CSRF checks."""
+        if not self._host_and_origin_ok():
+            return False
+        if require_json_ct:
+            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ct != "application/json":
+                return False
+        if not ADMIN_KEY:
+            # Fail closed: never allow unauthenticated admin access, even on loopback.
+            return False
+        return hmac.compare_digest(
+            self.headers.get("X-Admin-Key", "").encode(),
+            ADMIN_KEY.encode())
 
     def _read_body(self):
         """Read the request body safely, or send an error and return None.
@@ -148,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if parsed.path == "/admin/policies":
-            if not self._admin_ok():
+            if not self._admin_ok(require_json_ct=True):
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -186,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _approval_action(self, approve: bool):
-        if not self._admin_ok():
+        if not self._admin_ok(require_json_ct=True):
             self.send_response(403)
             self.end_headers()
             return
@@ -226,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"reloaded": len(GUARD.policies)})
             return
         if parsed.path == "/admin/templates/apply":
-            if not self._admin_ok():
+            if not self._admin_ok(require_json_ct=True):
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -248,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, policy.to_dict())
             return
         if parsed.path == "/admin/policies":
-            if not self._admin_ok():
+            if not self._admin_ok(require_json_ct=True):
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -301,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         parsed = urlparse(self.path)
         if parsed.path == "/admin/policies":
-            if not self._admin_ok():
+            if not self._admin_ok(require_json_ct=True):
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -322,11 +346,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if not ADMIN_KEY:
+        if HOST in LOOPBACK_HOSTS:
+            ADMIN_KEY = secrets.token_urlsafe(24)
+            print(f"Generated ephemeral ADMIN_KEY for local session: {ADMIN_KEY}")
+        else:
+            print("WARNING: ADMIN_KEY is not set and HOST is not loopback — "
+                  "/admin/* is disabled (403) until ADMIN_KEY is set. "
+                  "Do not publish this port without it.")
     print(f"doorkeeper listening on {HOST}:{PORT}  (POST /tool, GET /health, GET /admin)")
-    if not ADMIN_KEY and HOST not in LOOPBACK_HOSTS:
-        print("WARNING: ADMIN_KEY is not set and HOST is not loopback — "
-              "/admin/* is disabled (403) until ADMIN_KEY is set. "
-              "Do not publish this port without it.")
     # Threading server, not single-threaded HTTPServer: one slow
     # request used to block every other agent. Guard itself is locked
     # (see guard.py), so concurrent handlers share one guard safely.

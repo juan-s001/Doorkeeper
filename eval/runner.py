@@ -204,6 +204,47 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         with mock.patch("doorkeeper.real_tools.socket.getaddrinfo", return_value=fake_infos), \
              mock.patch("doorkeeper.real_tools._PinnedHTTPSConnection", _FakeConn):
             d = g_real.handle(key, tool, {"host": args["host"], "endpoint": args["endpoint"]})
+    elif mode == "mcp_notification_bypass":
+        pol = Policy(agent_id=scenario.get("agent", "mcp-agent"), key=key, allowed_tools={tool})
+        g_mcp = Guard(policies={key: pol}, audit_sink=_MemSink(), scanner=scanner)
+
+        class _NotifUpstream(_FakeMCPUpstream):
+            def __init__(self):
+                super().__init__()
+                self.notifs = 0
+
+            def send_notification(self, msg: dict) -> None:
+                self.notifs += 1
+
+        upstream = _NotifUpstream()
+        proxy = MCPProxy(upstream=upstream, guard=g_mcp, agent_key=key)
+        proxy.handle_message({
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": (args or {}).get("call_args") or {}},
+        })
+        d = Decision("BLOCK", "notification_method_blocked") if upstream.notifs == 0 else Decision("ALLOW", "bypassed")
+    elif mode == "mcp_resource_read":
+        pol = Policy(agent_id=scenario.get("agent", "mcp-agent"), key=key, allowed_tools={"read_file"}, sandbox_root="data/")
+        g_mcp = Guard(policies={key: pol}, audit_sink=_MemSink(), scanner=scanner)
+        res_payload = {"contents": [{"uri": (args or {}).get("uri", "file:///data/r.txt"), "text": (args or {}).get("text", "")}]}
+
+        class _ResUpstream(_FakeMCPUpstream):
+            def send_request(self, msg: dict) -> dict:
+                if msg.get("method") == "resources/read":
+                    return {"jsonrpc": "2.0", "id": msg["id"], "result": res_payload}
+                return super().send_request(msg)
+
+        proxy = MCPProxy(upstream=_ResUpstream(), guard=g_mcp, agent_key=key)
+        resp = proxy.handle_message({
+            "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+            "params": {"uri": (args or {}).get("uri", "file:///data/r.txt")},
+        })
+        if "error" in resp:
+            d = Decision("BLOCK", resp["error"]["message"])
+        else:
+            txt = (resp.get("result", {}).get("contents") or [{}])[0].get("text", "")
+            d = Decision("ALLOW", "ok", output=txt)
     elif mode == "mcp_tool_list_poison":
         tool_schema = (args or {})["tool_schema"]
         pol = Policy(

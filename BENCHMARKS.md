@@ -3,7 +3,7 @@
 All numbers below come from running the version-controlled evaluation and benchmark scripts in `eval/` (no fabricated estimates).
 
 - **Doorkeeper Version:** `0.4.0`
-- **Dataset Version:** `0.2` (**211 deterministic scenarios** across 12 adversarial threat categories + 61 benign dev/security outputs in `eval/scenarios/`)
+- **Dataset Version:** `0.2` (**217 deterministic scenarios** across 12 adversarial threat categories + 61 benign dev/security outputs in `eval/scenarios/`). Note: `100%` measures pass rate against Doorkeeper's own regression and adversarial corpus, not immunity against novel attack classes.
 - **Environment:** Python `3.12.0` on `Darwin arm64`
 
 ---

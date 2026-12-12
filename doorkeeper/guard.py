@@ -209,23 +209,50 @@ def _query_tables(query: str):
             tables.append(cleaned)
 
     ident_re = re.compile(r'^(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?')
+
+    def _extract_from_item(item: str, depth: int = 0) -> None:
+        if depth > 16:
+            return
+        part = item.strip()
+        if not part:
+            return
+        if part.startswith("("):
+            # Unwrap parenthesized table references like `FROM (users)` or `FROM ((users) u)`
+            # while ignoring actual subqueries `(SELECT ...)` whose own FROM is parsed separately.
+            end = -1
+            pdepth = 0
+            for idx, ch in enumerate(part):
+                if ch == "(":
+                    pdepth += 1
+                elif ch == ")":
+                    pdepth -= 1
+                    if pdepth == 0:
+                        end = idx
+                        break
+            inner = part[1:end].strip() if end > 0 else part[1:].strip()
+            if not inner or re.match(r"^(?:SELECT|WITH)\b", inner, re.IGNORECASE):
+                return
+            for sub in _split_top_level_commas(inner):
+                _extract_from_item(sub, depth + 1)
+            return
+        ident = ident_re.match(part)
+        if ident:
+            _add(ident.group(0))
+
     for clause in _extract_from_clauses(stripped):
         if not clause:
             continue
         for item in _split_top_level_commas(clause):
-            part = item.strip()
-            if not part or part.startswith("("):
-                continue
-            ident = ident_re.match(part)
-            if ident:
-                _add(ident.group(0))
+            _extract_from_item(item)
 
     join_re = re.compile(
-        r'\bJOIN\s+((?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?)',
+        r'\bJOIN\s+\(*\s*((?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?)',
         re.IGNORECASE,
     )
     for m in join_re.finditer(stripped):
-        _add(m.group(1))
+        tok = m.group(1)
+        if not re.match(r"^(?:SELECT|WITH)$", tok, re.IGNORECASE):
+            _add(tok)
     return tables
 
 
@@ -331,7 +358,8 @@ class Guard:
             pass
 
     # --- Approvals ---------------------------------------------------
-    def _create_approval(self, policy, tool_name, args, reason="destructive_sql_requires_approval"):
+    def _create_approval(self, policy, tool_name, args, reason="destructive_sql_requires_approval",
+                         *, external: bool = False):
         # Full UUID hex, not 8 chars: an 8-char id is only 32 bits
         # and guessable if an approval endpoint is ever exposed.
         # Approve/reject already require admin auth, but defence in
@@ -347,6 +375,8 @@ class Guard:
             "args": dict(args),
             "created_at": now,
             "expires_at": now + self.approval_ttl_seconds,
+            "status": "pending",
+            "external": bool(external),
         }
         self._save_approvals()
         d = Decision("NEEDS_APPROVAL", reason,
@@ -359,40 +389,86 @@ class Guard:
 
     def list_approvals(self):
         with self._lock:
+            self._load_approvals()
             now = time.time()
             return [dict(v) for v in self.pending_approvals.values()
-                    if v["expires_at"] > now]
+                    if v["expires_at"] > now and v.get("status", "pending") == "pending"]
 
     def approve(self, approval_id: str) -> Decision:
         with self._lock:
             return self._approve_locked(approval_id)
 
     def _approve_locked(self, approval_id: str) -> Decision:
-        pending = self.pending_approvals.pop(approval_id, None)
-        self._save_approvals()
-        if pending is None:
+        self._load_approvals()
+        pending = self.pending_approvals.get(approval_id)
+        if pending is None or pending.get("status", "pending") != "pending":
             return Decision("BLOCK", "approval_not_found")
         policy = self.policies.get(pending["agent_key"])
         if policy is None:
+            self.pending_approvals.pop(approval_id, None)
+            self._save_approvals()
             return Decision("BLOCK", "approval_agent_gone")
         if time.time() > pending["expires_at"]:
+            self.pending_approvals.pop(approval_id, None)
+            self._save_approvals()
             d = Decision("BLOCK", "approval_expired")
             self._audit(policy, pending["tool"], d)
             return d
         # Re-validate at approval time: the policy may have changed
         # since the request was made. Do not execute on stale policy.
         if pending["tool"] not in policy.allowed_tools:
+            self.pending_approvals.pop(approval_id, None)
+            self._save_approvals()
             d = Decision("BLOCK", "approval_tool_no_longer_allowed")
             self._audit(policy, pending["tool"], d)
             return d
+        if pending.get("external"):
+            # Wrapped MCP / external runtime approval: mark granted for a single
+            # matching retry so the proxy forwards to the real upstream server.
+            pending["status"] = "granted"
+            self._save_approvals()
+            d = Decision("ALLOW", "approval_granted_external", approval_id=approval_id)
+            if not self._audit(policy, pending["tool"], d):
+                self.pending_approvals.pop(approval_id, None)
+                self._save_approvals()
+                return Decision("BLOCK", "audit_failure")
+            return d
+        self.pending_approvals.pop(approval_id, None)
+        self._save_approvals()
         return self._execute_and_scan(policy, pending["tool"], pending["args"],
                                       audit_reason_prefix="approval_granted")
+
+    def consume_granted_approval(self, agent_key: str, tool_name: str, args: dict) -> str | None:
+        """Consume a single-use external approval matching (agent_key, tool_name, args)."""
+        with self._lock:
+            self._load_approvals()
+            now = time.time()
+            policy = self.policies.get(agent_key)
+            if policy is None or tool_name not in policy.allowed_tools:
+                return None
+            for aid, item in list(self.pending_approvals.items()):
+                if item.get("status") != "granted":
+                    continue
+                if item["expires_at"] <= now:
+                    self.pending_approvals.pop(aid, None)
+                    self._save_approvals()
+                    continue
+                if (
+                    item.get("agent_key") == agent_key
+                    and item.get("tool") == tool_name
+                    and item.get("args") == dict(args)
+                ):
+                    self.pending_approvals.pop(aid, None)
+                    self._save_approvals()
+                    return aid
+            return None
 
     def reject(self, approval_id: str) -> Decision:
         with self._lock:
             return self._reject_locked(approval_id)
 
     def _reject_locked(self, approval_id: str) -> Decision:
+        self._load_approvals()
         pending = self.pending_approvals.pop(approval_id, None)
         self._save_approvals()
         if pending is None:
@@ -483,7 +559,8 @@ class Guard:
             from .policy import save_policies
             save_policies(self.policies, self.policies_path)
 
-    def validate(self, agent_key: str, tool_name: str, args: dict, *, audit_allow: bool = True) -> Decision:
+    def validate(self, agent_key: str, tool_name: str, args: dict, *, audit_allow: bool = True,
+                 external_approval: bool = False, skip_approval_gate: bool = False) -> Decision:
         """Validate a tool call without executing it.
 
         Intended for external runtimes (hooks, framework tool wrappers, MCP
@@ -492,7 +569,11 @@ class Guard:
         ``scan_result()`` so a single tool call writes one final audit record.
         """
         with self._lock:
-            policy, blocked_or_approval = self._validate_locked(agent_key, tool_name, args)
+            policy, blocked_or_approval = self._validate_locked(
+                agent_key, tool_name, args,
+                external_approval=external_approval,
+                skip_approval_gate=skip_approval_gate,
+            )
             if blocked_or_approval is not None:
                 return blocked_or_approval
             d = Decision("ALLOW", "ok")
@@ -529,7 +610,8 @@ class Guard:
         with self._lock:
             return self._handle_locked(agent_key, tool_name, args)
 
-    def _validate_locked(self, agent_key: str, tool_name: str, args: dict):
+    def _validate_locked(self, agent_key: str, tool_name: str, args: dict, *,
+                         external_approval: bool = False, skip_approval_gate: bool = False):
         """Run pre-execution checks; return ``(policy, None)`` or ``(None, Decision)``."""
         # 0. Malformed input must be a BLOCK, never a crash.
         if not isinstance(agent_key, str) or not isinstance(tool_name, str) \
@@ -560,11 +642,15 @@ class Guard:
         if arg_error:
             return None, self._decide("BLOCK", arg_error, tool_name, policy)
         # 4b. High-risk / non-read-only SQL or custom approval-gated tools never auto-execute.
+        if skip_approval_gate:
+            return policy, None
         if tool_name == "query_db":
             query = args.get("query", "")
             if DESTRUCTIVE_SQL.search(query) or not _is_single_read_only_query(query):
                 if policy.requires_approval_for_high_risk:
-                    return None, self._create_approval(policy, tool_name, args)
+                    return None, self._create_approval(
+                        policy, tool_name, args, external=external_approval
+                    )
                 return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
         rule_spec = policy.tool_rules.get(tool_name)
         if isinstance(rule_spec, dict):
@@ -575,7 +661,9 @@ class Guard:
                     if DESTRUCTIVE_SQL.search(sql_val) or not _is_single_read_only_query(sql_val):
                         if policy.requires_approval_for_high_risk:
                             return None, self._create_approval(
-                                policy, tool_name, args, reason="destructive_sql_requires_approval"
+                                policy, tool_name, args,
+                                reason="destructive_sql_requires_approval",
+                                external=external_approval,
                             )
                         return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
             # Argument-level approval patterns (list of regexes or {arg_key: regex})
@@ -594,13 +682,17 @@ class Guard:
             if ap_matched:
                 if policy.requires_approval_for_high_risk:
                     return None, self._create_approval(
-                        policy, tool_name, args, reason="arg_pattern_requires_approval"
+                        policy, tool_name, args,
+                        reason="arg_pattern_requires_approval",
+                        external=external_approval,
                     )
                 return None, self._decide("BLOCK", "high_risk_arg_blocked", tool_name, policy)
             if rule_spec.get("requires_approval"):
                 if policy.requires_approval_for_high_risk:
                     return None, self._create_approval(
-                        policy, tool_name, args, reason="tool_requires_approval"
+                        policy, tool_name, args,
+                        reason="tool_requires_approval",
+                        external=external_approval,
                     )
                 return None, self._decide("BLOCK", "high_risk_tool_blocked", tool_name, policy)
         return policy, None

@@ -59,13 +59,55 @@ class TestServerSecurityHeaders(unittest.TestCase):
         self.assertEqual(status, 404)
         self._assert_security_headers(headers, dk_server.DEFAULT_CSP)
 
-    def test_admin_ui_uses_admin_csp(self):
+    def test_admin_ui_requires_admin_key_even_on_localhost(self):
         with patch.object(dk_server, "ADMIN_KEY", ""), patch.object(
             dk_server, "HOST", "127.0.0.1"
         ):
             status, headers, _ = _capture_response("GET", "/admin")
+        self.assertEqual(status, 403)
+        self._assert_security_headers(headers, dk_server.DEFAULT_CSP)
+
+    def test_admin_ui_uses_admin_csp(self):
+        with patch.object(dk_server, "ADMIN_KEY", "test-secret-admin-key"), patch.object(
+            dk_server, "HOST", "127.0.0.1"
+        ):
+            status, headers, _ = _capture_response(
+                "GET", "/admin", headers={"X-Admin-Key": "test-secret-admin-key"}
+            )
         self.assertEqual(status, 200)
         self._assert_security_headers(headers, dk_server.ADMIN_UI_CSP)
+
+    def test_admin_rejects_cross_site_origin_and_bad_host(self):
+        with patch.object(dk_server, "ADMIN_KEY", "test-secret-admin-key"), patch.object(
+            dk_server, "HOST", "127.0.0.1"
+        ):
+            s1, _, _ = _capture_response(
+                "GET",
+                "/admin/policies",
+                headers={
+                    "X-Admin-Key": "test-secret-admin-key",
+                    "Origin": "https://evil.example",
+                },
+            )
+            self.assertEqual(s1, 403)
+            s2, _, _ = _capture_response(
+                "GET",
+                "/admin/policies",
+                headers={
+                    "X-Admin-Key": "test-secret-admin-key",
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            )
+            self.assertEqual(s2, 403)
+            s3, _, _ = _capture_response(
+                "POST",
+                "/admin/policies",
+                headers={
+                    "X-Admin-Key": "test-secret-admin-key",
+                    "Content-Type": "text/plain",
+                },
+            )
+            self.assertEqual(s3, 403)
 
 
 if __name__ == "__main__":

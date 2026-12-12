@@ -34,6 +34,11 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
     if not upstream_cmd:
         print("error: wrap requires an upstream command after `--`", file=sys.stderr)
         return 2
+    trusted_tools: set[str] = set()
+    for raw_item in args.trusted_tools or ():
+        for name in raw_item.split(","):
+            if name.strip():
+                trusted_tools.add(name.strip())
     return run_wrap(
         upstream_cmd,
         policy_path=args.policy,
@@ -44,6 +49,7 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
         sandbox=args.sandbox,
         allow_network=args.allow_network,
         require_os_sandbox=True if args.require_os_sandbox else None,
+        trusted_tool_names=trusted_tools or None,
     )
 
 
@@ -158,6 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         "--require-os-sandbox",
         action="store_true",
         help="Fail closed if OS sandbox (Seatbelt/Landlock) is unavailable.",
+    )
+    p_wrap.add_argument(
+        "--trusted-tools",
+        action="append",
+        default=[],
+        help="Comma-separated trusted tool names to protect against cross-server shadowing.",
     )
     p_wrap.add_argument("upstream_cmd", nargs=argparse.REMAINDER, help="Upstream MCP server command after `--`.")
     p_wrap.set_defaults(func=_cmd_wrap)

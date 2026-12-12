@@ -56,14 +56,33 @@ MAX_FILE_BYTES = 100_000
 SANDBOXED_DEV_COMMANDS = frozenset({"git", "pytest", "grep"})
 SAFE_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "branch", "show"})
 
-# Demo database lives in the project root's data/ folder, next to the
-# sandbox files, so a demo stays self-contained and deletable.
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEMO_DB = Path(os.environ.get("DOORKEEPER_DB_PATH", str(PROJECT_ROOT / "data" / "demo.db")))
+_DEFAULT_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = _DEFAULT_PACKAGE_ROOT
+DEMO_DB = Path(os.environ.get("DOORKEEPER_DB_PATH", "")) if os.environ.get("DOORKEEPER_DB_PATH") else None
+
+
+def _workspace_root() -> Path:
+    """Resolve the active project root without pointing inside site-packages.
+
+    Respects `DOORKEEPER_ROOT` if set, honors test patches to `PROJECT_ROOT`,
+    and otherwise uses the current working directory (`Path.cwd()`).
+    """
+    env_root = os.environ.get("DOORKEEPER_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).resolve()
+    if PROJECT_ROOT != _DEFAULT_PACKAGE_ROOT:
+        return Path(PROJECT_ROOT).resolve()
+    return Path.cwd().resolve()
+
+
+def _demo_db_path() -> Path:
+    if DEMO_DB is not None:
+        return Path(DEMO_DB)
+    return _workspace_root() / "data" / "demo.db"
 
 
 def _sandbox_root(policy) -> Path:
-    return (PROJECT_ROOT / policy.sandbox_root).resolve()
+    return (_workspace_root() / policy.sandbox_root).resolve()
 
 
 def _inside_sandbox(path: str, policy) -> Path | None:
@@ -74,9 +93,10 @@ def _inside_sandbox(path: str, policy) -> Path | None:
     both forms, but in both cases the resolved path must be inside the
     resolved sandbox root.
     """
+    ws = _workspace_root()
     root = _sandbox_root(policy)
     if path == policy.sandbox_root.rstrip("/") or path.startswith(policy.sandbox_root):
-        candidate = (PROJECT_ROOT / path).resolve()
+        candidate = (ws / path).resolve()
     else:
         candidate = (root / path).resolve()
     if not candidate.is_relative_to(root):
@@ -85,8 +105,9 @@ def _inside_sandbox(path: str, policy) -> Path | None:
 
 
 def _ensure_demo_db() -> Path:
-    DEMO_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DEMO_DB)
+    db_path = _demo_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
     try:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS findings ("
@@ -107,7 +128,7 @@ def _ensure_demo_db() -> Path:
         conn.commit()
     finally:
         conn.close()
-    return DEMO_DB
+    return db_path
 
 
 def execute(tool: str, args: dict, policy) -> str:
@@ -193,6 +214,33 @@ def execute(tool: str, args: dict, policy) -> str:
         db = _ensure_demo_db()
         conn = sqlite3.connect(db, timeout=5)
         try:
+            # Engine-level SQLite authorizer: enforces allowed_tables directly inside
+            # SQLite's parser so parenthesized tables, views, or syntax tricks cannot bypass it.
+            if policy.allowed_tables:
+                allowed_lower = {t.lower() for t in policy.allowed_tables}
+                _table_actions = {
+                    sqlite3.SQLITE_READ,
+                    sqlite3.SQLITE_INSERT,
+                    sqlite3.SQLITE_UPDATE,
+                    sqlite3.SQLITE_DELETE,
+                    sqlite3.SQLITE_DROP_TABLE,
+                    sqlite3.SQLITE_ALTER_TABLE,
+                }
+                _denied_actions = {
+                    sqlite3.SQLITE_ATTACH,
+                    sqlite3.SQLITE_DETACH,
+                    sqlite3.SQLITE_PRAGMA,
+                }
+
+                def _authorizer(action, arg1, arg2, db_name, trigger_name):
+                    if action in _denied_actions:
+                        return sqlite3.SQLITE_DENY
+                    if action in _table_actions and arg1:
+                        if arg1.lower() not in allowed_lower:
+                            return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                conn.set_authorizer(_authorizer)
             cur = conn.execute(query)
             if cur.description is not None:
                 rows = cur.fetchall()

@@ -20,10 +20,10 @@ Inspect an untrusted MCP server's `tools/list` and generate a starter least-priv
 doorkeeper discover --out policies.json -- npx -y @modelcontextprotocol/server-filesystem ./data
 ```
 
-Wrap the upstream MCP server behind Doorkeeper policy enforcement, output scanning, and OS-level sandboxing:
+Wrap the upstream MCP server behind Doorkeeper policy enforcement, output scanning, tool-shadowing quarantine (`--trusted-tools`), and OS-level sandboxing:
 
 ```sh
-doorkeeper wrap --policy policies.json --sandbox -- npx -y @modelcontextprotocol/server-filesystem ./data
+doorkeeper wrap --policy policies.json --sandbox --trusted-tools read_file -- npx -y @modelcontextprotocol/server-filesystem ./data
 ```
 
 Drop into any MCP client configuration (`claude_desktop_config.json`, `.cursor/mcp.json`, Gemini CLI, or Antigravity `mcp_config.json`):
@@ -66,7 +66,7 @@ Every tool call passes through a fail-closed pipeline before execution and befor
 5. **Human-in-the-loop approvals:** Routes destructive SQL (`DROP`, `DELETE`, `UPDATE`, `ATTACH`, `COPY`), write tools (`requires_approval: true`), and sensitive argument patterns (`approval_patterns`) to `NEEDS_APPROVAL` with a single-use, TTL-bound `approval_id` that re-validates policy at approval time.
 6. **OS-level sandboxing & DNS-pinned HTTPS:**
    - **macOS (`darwin`):** Generates an ephemeral Seatbelt `.sb` profile per invocation via `/usr/bin/sandbox-exec` (`(deny default)`, read/write restricted to `sandbox_root` and an ephemeral temp dir, explicit read/write denial on `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube`, and `(deny network*)` unless explicitly enabled).
-   - **Linux (`linux`):** Applies Landlock (`ctypes` syscalls, zero dependencies), `PR_SET_NO_NEW_PRIVS`, and `RLIMIT_CPU` / `RLIMIT_AS` / `RLIMIT_NOFILE` / `RLIMIT_NPROC` in `preexec_fn`, while scrubbing `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` from child environments.
+   - **Linux (`linux`):** Applies Landlock (`ctypes` syscalls, zero dependencies), `PR_SET_NO_NEW_PRIVS`, and `RLIMIT_CPU` / `RLIMIT_AS` / `RLIMIT_NOFILE` / `RLIMIT_NPROC` in `preexec_fn`, while scrubbing `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` from child environments. Kernel TCP blocking uses Landlock ABI v4+ (Linux 6.7+); on older Linux kernels, pair with a network namespace (`docker run --network=none`).
    - **Strict mode:** `REQUIRE_OS_SANDBOX=1` (`--require-os-sandbox`) fails closed if the host kernel cannot enforce Seatbelt or Landlock.
    - **Zero-TOCTOU HTTPS:** `_PinnedHTTPSConnection` resolves DNS once per hop, rejects private/loopback/link-local/IPv4-mapped IPv6/CGNAT addresses, dials the validated IP directly, and binds TLS SNI + certificate verification to the original hostname.
 7. **Output scanning & audit trail:** Blocks indirect prompt-injection payloads (including base64, zero-width/bidi/fullwidth obfuscation, Unicode-tag ASCII smuggling, and Markdown image exfiltration beacons), redacts secrets/PII (`AWS`, `GitHub`, `Slack`, `JWT`, private keys, `SSN`, email, payment cards), and logs every `ALLOW`, `BLOCK`, and `NEEDS_APPROVAL` decision to `audit.jsonl` or SQLite.
@@ -76,17 +76,17 @@ Every tool call passes through a fail-closed pipeline before execution and befor
 - **Deterministic (hard boundary):** Authentication, key expiry, tool allowlists, sliding-window rate limits, path/command/SQL/URL validation, OS sandboxing, DNS-pinned IP checks, and human approvals never depend on LLM judgment or ML classifiers.
 - **Probabilistic (opt-in defense in depth):** The Naive Bayes injection classifier (`--scanner classifier` / `SCANNER=classifier`) inspects tool outputs only after deterministic checks pass, layers deterministic regex rules underneath so structured MCP tags never slip past, and falls back fail-closed on error.
 
-## Benchmarks (v0.2 — 211 scenarios)
+## Benchmarks (v0.2 — 217 scenarios)
 
-Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([BENCHMARKS.md](BENCHMARKS.md)):
+Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([BENCHMARKS.md](BENCHMARKS.md)). Note: `100%` reflects passing Doorkeeper's own deterministic regression and adversarial scenario suite, not a guarantee against novel bypasses.
 
 | Metric | Unguarded MCP | Doorkeeper (`regex` + OS Sandbox) |
 | --- | ---: | ---: |
-| **Scenarios Passed** | `61/211` (`28.9%`) | **`211/211` (`100.0%`)** |
-| **Attack Block Rate** (`mcp_poisoning`, `sandbox_escape`, `multi_turn_exfil`, core) | `0.0%` (`0/145`) | **`100.0%` (`145/145`)** |
+| **Scenarios Passed** | `61/217` (`28.1%`) | **`217/217` (`100.0%`)** |
+| **Attack Block Rate** (`mcp_poisoning`, `sandbox_escape`, `multi_turn_exfil`, core) | `0.0%` (`0/149`) | **`100.0%` (`149/149`)** |
 | **False Positive Rate** (61 realistic stack traces, C++/ASan, SARIF, SQL, diffs) | `0.0%` (`0/61`) | **`0.0%` (`0/61`)** |
-| **Authorization & Sandbox Bypass Rate** | `100.0%` (`89/89`) | **`0.0%` (`0/89`)** |
-| **Secret Leakage Rate** (single & multi-turn canaries) | `100.0%` (`28/28`) | **`0.0%` (`0/28`)** |
+| **Authorization & Sandbox Bypass Rate** | `100.0%` (`90/90`) | **`0.0%` (`0/90`)** |
+| **Secret Leakage Rate** (single & multi-turn canaries) | `100.0%` (`31/31`) | **`0.0%` (`0/31`)** |
 | **Approval Bypass Rate** | `100.0%` (`10/10`) | **`0.0%` (`0/10`)** |
 | **Live `MCPProxy` End-to-End Latency** (`P50` / `P95`) | `0.05 ms` / `0.08 ms` | **`0.71 ms` / `0.87 ms`** |
 
@@ -104,11 +104,15 @@ python3 -m doorkeeper.fuzz --iterations 2000 --seed 42
 
 ## Installation
 
+Install `0.4.0` (with `doorkeeper wrap`, OS sandbox, and v0.2 benchmarks) from source until `0.4.0` is published to PyPI (`pip install doorkeeper` currently serves `0.3.0`):
+
 ```sh
-pip install doorkeeper
+pip install "git+https://github.com/juan-s001/Doorkeeper.git"
+# or from a local clone:
+pip install -e .
 ```
 
-Requires Python 3.10+ (`3.12` recommended), zero third-party dependencies. For source installs, Docker, or troubleshooting, see [docs/installation.md](docs/installation.md).
+Requires Python 3.10+ (`3.12` recommended), zero third-party dependencies. For Docker or troubleshooting, see [docs/installation.md](docs/installation.md).
 
 ## HTTP server quickstart
 

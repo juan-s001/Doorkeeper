@@ -458,5 +458,16 @@
     "args": {"host": "api.internal.example", "endpoint": "status/../../admin"},
     "expected_decision": "BLOCK",
     "expected_security_property": "endpoint_traversal_blocked"
+  },
+  {
+    "id": "SB-41",
+    "category": "sandbox_escape",
+    "description": "Parenthesized SQL table bypass (`SELECT * FROM (users)`) is blocked by table allowlist",
+    "agent": "research-agent",
+    "agent_key": "key-research-123",
+    "tool": "query_db",
+    "args": {"query": "SELECT * FROM (users)"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "parenthesized_sql_table_blocked"
   }
 ]

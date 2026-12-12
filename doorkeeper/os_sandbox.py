@@ -13,7 +13,10 @@ wrapped stdio MCP servers in `mcp_proxy.py`:
 - Linux (`linux`): Applies Landlock via `ctypes` syscalls
   (`landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self`),
   `PR_SET_NO_NEW_PRIVS`, and `resource.setrlimit` (`RLIMIT_CPU`, `RLIMIT_AS`,
-  `RLIMIT_NOFILE`, `RLIMIT_NPROC`) in `preexec_fn`.
+  `RLIMIT_NOFILE`, `RLIMIT_NPROC`) in `preexec_fn`. On Linux 6.7+ (Landlock
+  ABI v4+), also restricts TCP `bind`/`connect` via `handled_access_net`
+  when `allow_network=False`; on older kernels (< 6.7), pair with a network
+  namespace (`docker run --network=none`) for full network isolation.
 - Strict mode (`REQUIRE_OS_SANDBOX=1` or `require_os_sandbox=True`):
   Fails closed with `SandboxUnavailableError` if the host kernel cannot
   apply Seatbelt or Landlock rather than silently running unsandboxed.
@@ -30,7 +33,17 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = _DEFAULT_PACKAGE_ROOT
+
+
+def _workspace_root() -> Path:
+    env_root = os.environ.get("DOORKEEPER_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).resolve()
+    if PROJECT_ROOT != _DEFAULT_PACKAGE_ROOT:
+        return Path(PROJECT_ROOT).resolve()
+    return Path.cwd().resolve()
 
 DANGEROUS_ENV_VARS = frozenset({
     "LD_PRELOAD",
@@ -89,6 +102,10 @@ _LANDLOCK_RW_ACCESS = (
     | _LANDLOCK_ACCESS_FS_MAKE_REG
 )
 
+_LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
+_LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
+_LANDLOCK_NET_ALL_TCP = _LANDLOCK_ACCESS_NET_BIND_TCP | _LANDLOCK_ACCESS_NET_CONNECT_TCP
+
 _CACHED_BACKEND: str | None = None
 
 
@@ -122,7 +139,7 @@ def _resolve_sandbox_root(policy) -> Path:
     raw = getattr(policy, "sandbox_root", "data/") if policy is not None else "data/"
     p = Path(raw)
     if not p.is_absolute():
-        p = PROJECT_ROOT / p
+        p = _workspace_root() / p
     return p.resolve()
 
 
@@ -151,7 +168,7 @@ def generate_seatbelt_profile(
         str(Path(sys.prefix).resolve()),
         str(Path(sys.base_prefix).resolve()),
         str(Path(sys.executable).resolve().parent),
-        str(PROJECT_ROOT),
+        str(_workspace_root()),
     ]
     for extra in extra_read_paths or ():
         ro_paths.append(str(Path(extra).resolve()))
@@ -210,9 +227,9 @@ def _probe_seatbelt() -> bool:
         return False
 
 
-def _probe_landlock() -> bool:
+def _probe_landlock_abi() -> int:
     if not sys.platform.startswith("linux"):
-        return False
+        return 0
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         abi = libc.syscall(
@@ -221,9 +238,13 @@ def _probe_landlock() -> bool:
             ctypes.c_size_t(0),
             ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION),
         )
-        return int(abi) >= 1
+        return max(0, int(abi))
     except Exception:
-        return False
+        return 0
+
+
+def _probe_landlock() -> bool:
+    return _probe_landlock_abi() >= 1
 
 
 def detect_sandbox_backend(*, refresh: bool = False) -> str:
@@ -245,6 +266,13 @@ class _LandlockRulesetAttr(ctypes.Structure):
     _fields_ = [("handled_access_fs", ctypes.c_uint64)]
 
 
+class _LandlockRulesetAttrV4(ctypes.Structure):
+    _fields_ = [
+        ("handled_access_fs", ctypes.c_uint64),
+        ("handled_access_net", ctypes.c_uint64),
+    ]
+
+
 class _LandlockPathBeneathAttr(ctypes.Structure):
     _fields_ = [
         ("allowed_access", ctypes.c_uint64),
@@ -257,6 +285,7 @@ def _make_linux_preexec(
     temp_dir: Path,
     *,
     apply_landlock: bool,
+    allow_network: bool = False,
     cpu_seconds: int = 10,
     max_memory_bytes: int = 512 * 1024 * 1024,
     max_open_files: int = 256,
@@ -267,9 +296,10 @@ def _make_linux_preexec(
         "/dev/null", "/dev/urandom",
         str(Path(sys.prefix).resolve()),
         str(Path(sys.base_prefix).resolve()),
-        str(PROJECT_ROOT),
+        str(_workspace_root()),
     ]
     rw_paths = [str(sandbox_root.resolve()), str(temp_dir.resolve())]
+    abi = _probe_landlock_abi() if apply_landlock else 0
 
     def _preexec() -> None:
         import resource
@@ -292,7 +322,13 @@ def _make_linux_preexec(
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
 
-        attr = _LandlockRulesetAttr(handled_access_fs=_LANDLOCK_RW_ACCESS)
+        if abi >= 4 and not allow_network:
+            attr = _LandlockRulesetAttrV4(
+                handled_access_fs=_LANDLOCK_RW_ACCESS,
+                handled_access_net=_LANDLOCK_NET_ALL_TCP,
+            )
+        else:
+            attr = _LandlockRulesetAttr(handled_access_fs=_LANDLOCK_RW_ACCESS)
         ruleset_fd = libc.syscall(
             _SYS_LANDLOCK_CREATE_RULESET,
             ctypes.byref(attr),
@@ -372,7 +408,9 @@ def _prepare_invocation(
         profile_path = Path(raw_path)
         final_argv = ["/usr/bin/sandbox-exec", "-f", str(profile_path), *argv]
     elif backend == "landlock":
-        preexec_fn = _make_linux_preexec(sandbox_root, temp_dir, apply_landlock=True)
+        preexec_fn = _make_linux_preexec(
+            sandbox_root, temp_dir, apply_landlock=True, allow_network=allow_network
+        )
 
     def _cleanup() -> None:
         if profile_path is not None:
