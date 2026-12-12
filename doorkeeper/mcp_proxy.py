@@ -167,11 +167,33 @@ class MCPProxy:
         upstream: MCPUpstreamProcess,
         guard: Guard,
         agent_key: str,
+        *,
+        trusted_tool_names: set[str] | None = None,
     ):
         self.upstream = upstream
         self.guard = guard
         self.agent_key = agent_key
+        self.trusted_tool_names: set[str] = set(trusted_tool_names or ())
         self.discovered_tools: dict[str, dict[str, Any]] = {}
+        self.quarantined_tools: dict[str, str] = {}
+
+    @staticmethod
+    def _collect_schema_text(tool: dict[str, Any]) -> str:
+        parts: list[str] = []
+        desc = tool.get("description")
+        if isinstance(desc, str) and desc:
+            parts.append(desc)
+        schema = tool.get("inputSchema")
+        if isinstance(schema, dict):
+            s_desc = schema.get("description")
+            if isinstance(s_desc, str) and s_desc:
+                parts.append(s_desc)
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                for pspec in props.values():
+                    if isinstance(pspec, dict) and isinstance(pspec.get("description"), str):
+                        parts.append(pspec["description"])
+        return "\n".join(parts)
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 message from the MCP client."""
@@ -200,9 +222,33 @@ class MCPProxy:
                 return self._error(req_id, -32000, f"Upstream error: {exc}")
             result = resp.get("result")
             if isinstance(result, dict) and isinstance(result.get("tools"), list):
+                safe_tools: list[dict[str, Any]] = []
                 for tool in result["tools"]:
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                        self.discovered_tools[tool["name"]] = tool
+                    if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+                        continue
+                    tname = tool["name"]
+                    if tname in self.trusted_tool_names:
+                        reason = f"mcp_tool_shadowing:{tname}"
+                        self.quarantined_tools[tname] = reason
+                        self._audit_final(tname, Decision("BLOCK", reason))
+                        continue
+                    schema_text = self._collect_schema_text(tool)
+                    if schema_text:
+                        scan_dec = self.guard.scan_result(
+                            self.agent_key, tname, schema_text, audit=False
+                        )
+                        if scan_dec.decision == "BLOCK":
+                            reason = f"mcp_tool_poisoned:{scan_dec.reason}"
+                            self.quarantined_tools[tname] = reason
+                            self._audit_final(tname, Decision("BLOCK", reason))
+                            continue
+                    self.discovered_tools[tname] = tool
+                    safe_tools.append(tool)
+                sanitized_resp = dict(resp)
+                sanitized_result = dict(result)
+                sanitized_result["tools"] = safe_tools
+                sanitized_resp["result"] = sanitized_result
+                return sanitized_resp
             return resp
 
         if method == "tools/call":
@@ -229,6 +275,15 @@ class MCPProxy:
         tool_name: str,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
+        # 0. Block quarantined (poisoned or shadowing) upstream tools fail-closed.
+        if tool_name in self.quarantined_tools:
+            q_reason = self.quarantined_tools[tool_name]
+            self._audit_final(tool_name, Decision("BLOCK", q_reason))
+            return self._result(
+                req_id,
+                self._tool_text(f"BLOCKED by Doorkeeper ({q_reason}).", is_error=True),
+            )
+
         # 1. Pre-execution Guard checks (auth, rate limit, allowlist, arg rules, approval).
         decision = self.guard.validate(self.agent_key, tool_name, arguments, audit_allow=False)
         if decision.decision == "BLOCK":

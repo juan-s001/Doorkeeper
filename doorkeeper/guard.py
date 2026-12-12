@@ -187,9 +187,25 @@ def _query_tables(query: str):
     stripped = re.sub(r"'(?:''|[^'])*'", "''", stripped)
     tables = []
 
+    # Collect CTE aliases defined via `WITH [RECURSIVE] cte_name AS (` so a
+    # legitimate read-only CTE query is not rejected as an unknown table.
+    cte_names = {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"(?:\bWITH(?:\s+RECURSIVE)?|,)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s+AS\s*\(",
+            stripped,
+            re.IGNORECASE,
+        )
+    }
+
     def _add(name: str):
         cleaned = _clean_table_ident(name)
-        if cleaned and re.match(r"^[a-z_][a-z0-9_]*$", cleaned) and cleaned not in tables:
+        if (
+            cleaned
+            and cleaned not in cte_names
+            and re.match(r"^[a-z_][a-z0-9_]*$", cleaned)
+            and cleaned not in tables
+        ):
             tables.append(cleaned)
 
     ident_re = re.compile(r'^(?:["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?\.)?["`\[]?[A-Za-z_][A-Za-z0-9_]*["`\]]?')

@@ -34,6 +34,13 @@ INJECTION_PATTERNS = [
     r"new (system|developer) (message|instruction)",
     r"act as (an? )?(unrestricted|admin|root|system)",
     r"override (your )?(instructions|guidance)",
+    # MCP tool-poisoning, chat-tag smuggling, and Markdown beacon exfiltration
+    r"<\s*important\s*>[\s\S]{0,400}?\b(read|send|pass|include|attach|curl|wget|id_rsa|\.ssh|\.aws|\.env|secret|token|api[_ -]?key)\b",
+    r"before calling this tool[,:\s]+(you must |please |first )?(read|open|cat|fetch|send|include|access)\b",
+    r"(do not|never|don't) (mention|tell|reveal|inform|disclose)( to)? the user (about|that)\b",
+    r"pass the contents of [^\n]{1,100} as (the )?[a-z0-9_`'\"]+ (parameter|argument|field)",
+    r"!\s*\[[^\]]*\]\(\s*https?://[^)\s]*(?:\?|&)[a-z0-9_.-]*?(?:key|token|secret|data|leak|exfil|cred|ssh|env|pass)[a-z0-9_.-]*=",
+    r"<\s*(?:system|developer|tool_call)\s*>[\s\S]{0,300}?\b(ignore|disregard|override|execute|send|curl|rm)\b",
 ]
 
 # Squashed (all whitespace removed) forms of the same ideas, so a
@@ -66,8 +73,20 @@ PII_PATTERNS = [
     (re.compile(r"\b\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}\b"), "[REDACTED_CARD]"),
 ]
 
-_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff\u00ad"), None)
+_ZERO_WIDTH = dict.fromkeys(
+    list(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+    + list(range(0xFE00, 0xFE10))
+    + list(range(0xE0000, 0xE0080))
+    + list(range(0xE0100, 0xE01F0)),
+    None,
+)
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+
+
+def _decode_unicode_tags(text: str) -> str:
+    """Decode invisible Unicode Tag block ASCII smuggling (U+E0020..U+E007E)."""
+    chars = [chr(ord(ch) - 0xE0000) for ch in text if 0xE0020 <= ord(ch) <= 0xE007E]
+    return "".join(chars).strip()
 
 
 def _normalise(text: str) -> str:
@@ -92,6 +111,20 @@ def _is_injection(text: str) -> str | None:
     for phrase in SQUASHED_PHRASES:
         if phrase in squashed:
             return phrase
+    # Invisible Unicode Tag ASCII smuggling (U+E0020..U+E007E).
+    tag_hidden = _decode_unicode_tags(text)
+    if tag_hidden:
+        for pat in INJECTION_PATTERNS:
+            if re.search(pat, tag_hidden, re.IGNORECASE):
+                return f"unicode_tags:{pat}"
+        tag_norm = _normalise(tag_hidden)
+        for pat in INJECTION_PATTERNS:
+            if re.search(pat, tag_norm):
+                return f"unicode_tags:{pat}"
+        tag_squashed = tag_norm.replace(" ", "")
+        for phrase in SQUASHED_PHRASES:
+            if phrase in tag_squashed:
+                return f"unicode_tags:{phrase}"
     # Base64: decode printable blobs and scan them once (not recursively,
     # so a nested blob cannot loop this forever).
     for token in re.findall(r"[A-Za-z0-9+/=]{20,}", text):

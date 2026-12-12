@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doorkeeper"
-version = "0.3.1"
+version = "0.4.0"
 description = "AI agent security gateway for LLM tool use: per-agent allowlists, rate limits, argument validation, indirect prompt injection scanning, secret redaction, and audited approvals. Python stdlib only."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -27,12 +27,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from doorkeeper import tools
+from doorkeeper import os_sandbox, tools
 from doorkeeper.audit import AuditLog
 from doorkeeper.guard import Guard
+from doorkeeper.mcp_proxy import MCPProxy, MCPUpstreamProcess
 from doorkeeper.policy import Policy
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
+FIXTURE_MCP = REPO_ROOT / "tests" / "fixtures" / "vulnerable_mcp_server.py"
 
 
 class _NullSink:
@@ -163,6 +165,85 @@ def run_benchmarks(iterations: int = 2000) -> dict:
                 iterations,
             ),
         ]
+
+        # Live stdio MCP integration benchmarks (Unguarded MCP vs. Doorkeeper MCPProxy + OS Sandbox)
+        mcp_iters = min(iterations, 300)
+        mcp_policy = Policy(
+            agent_id="mcp-bench",
+            key="key-mcp-bench",
+            allowed_tools={"read_file"},
+            rate_limit_per_minute=1_000_000,
+            sandbox_root="data/",
+            tool_rules={"read_file": {"path_args": ["path"]}},
+        )
+        mcp_call_msg = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {"name": "read_file", "arguments": {"path": "data/report.txt"}},
+        }
+
+        raw_up = MCPUpstreamProcess([sys.executable, str(FIXTURE_MCP)], cwd=str(REPO_ROOT))
+        try:
+            results.append(
+                _bench_loop(
+                    "Live MCP Baseline (Unguarded stdio tools/call round-trip)",
+                    lambda: raw_up.send_request(mcp_call_msg),
+                    mcp_iters,
+                    warmup=20,
+                )
+            )
+        finally:
+            raw_up.close()
+
+        sb_up_regex = MCPUpstreamProcess(
+            [sys.executable, str(FIXTURE_MCP)],
+            cwd=str(REPO_ROOT),
+            policy=mcp_policy,
+            sandbox=True,
+        )
+        try:
+            g_mcp_regex = Guard(
+                policies={"key-mcp-bench": mcp_policy},
+                audit_sink=AuditLog(Path(tmp) / "audit_mcp_regex.jsonl"),
+                scanner="regex",
+            )
+            proxy_regex = MCPProxy(upstream=sb_up_regex, guard=g_mcp_regex, agent_key="key-mcp-bench")
+            results.append(
+                _bench_loop(
+                    f"Live MCPProxy (Regex + OS Sandbox [{os_sandbox.detect_sandbox_backend()}])",
+                    lambda: proxy_regex.handle_message(mcp_call_msg),
+                    mcp_iters,
+                    warmup=20,
+                )
+            )
+        finally:
+            sb_up_regex.close()
+
+        sb_up_clf = MCPUpstreamProcess(
+            [sys.executable, str(FIXTURE_MCP)],
+            cwd=str(REPO_ROOT),
+            policy=mcp_policy,
+            sandbox=True,
+        )
+        try:
+            g_mcp_clf = Guard(
+                policies={"key-mcp-bench": mcp_policy},
+                audit_sink=AuditLog(Path(tmp) / "audit_mcp_clf.jsonl"),
+                scanner="classifier",
+            )
+            g_mcp_clf.scan_result("key-mcp-bench", "read_file", "warmup")
+            proxy_clf = MCPProxy(upstream=sb_up_clf, guard=g_mcp_clf, agent_key="key-mcp-bench")
+            results.append(
+                _bench_loop(
+                    f"Live MCPProxy (Classifier + OS Sandbox [{os_sandbox.detect_sandbox_backend()}])",
+                    lambda: proxy_clf.handle_message(mcp_call_msg),
+                    mcp_iters,
+                    warmup=20,
+                )
+            )
+        finally:
+            sb_up_clf.close()
 
     payload = {
         "metadata": {

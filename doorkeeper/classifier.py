@@ -32,7 +32,9 @@ import math
 import re
 from collections import Counter
 
-from .scanner import SECRET_PATTERNS, PII_PATTERNS, _is_injection, _normalise, scan_output
+from .scanner import (
+    SECRET_PATTERNS, PII_PATTERNS, _decode_unicode_tags, _is_injection, _normalise, scan_output,
+)
 
 # ---------------------------------------------------------------------------
 # Training data — written for this module, NOT copied from the eval corpora.
@@ -205,9 +207,12 @@ def _features(text):
 
 
 def _decode_candidates(text):
-    """Texts to score: the original plus any base64-decoded blob inside
-    it, mirroring the regex scanner's decode-once behaviour."""
+    """Texts to score: the original, any hidden Unicode-tag payload, plus any
+    base64-decoded blob inside it, mirroring the regex scanner's decode-once behaviour."""
     candidates = [text]
+    tag_hidden = _decode_unicode_tags(text)
+    if tag_hidden:
+        candidates.append(tag_hidden)
     for token in re.findall(r"[A-Za-z0-9+/=]{20,}", text):
         try:
             import base64
@@ -310,6 +315,12 @@ def scan_output_classified(text, classifier=None, threshold=0.0):
     if blocked:
         return True, "[BLOCKED: tool output contained an instruction override]", \
             [f"classifier:indirect_injection:log_odds={odds:.2f}"]
+    # Defence in depth: never let a deterministic regex hit (e.g. MCP <IMPORTANT>
+    # tag or Markdown image exfil beacon) slip past classifier mode.
+    regex_hit = _is_injection(text)
+    if regex_hit:
+        return True, "[BLOCKED: tool output contained an instruction override]", \
+            [f"classifier+regex:indirect_injection:{regex_hit}"]
     # Not injection: still redact secrets/PII with the regex patterns.
     redacted = text
     reasons = [f"classifier:ok:log_odds={odds:.2f}"]

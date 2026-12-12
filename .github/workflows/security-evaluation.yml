@@ -15,17 +15,21 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run unit and security regression tests
+      - name: Run unit, MCP proxy, and OS sandbox tests
         run: python3 -m unittest tests/test_*.py -v
-      - name: Run adversarial evaluation suite (strict invariants)
-        run: python3 -m eval.runner --strict
+      - name: Run v0.2 adversarial evaluation suite (211 scenarios, strict invariants)
+        run: python3 -m doorkeeper eval --strict
+      - name: Run classifier comparative evaluation (report mode)
+        run: python3 -m eval.runner --scanner classifier --no-write
+      - name: Run live MCP proxy and gateway performance benchmarks
+        run: python3 -m eval.perf_bench --iterations 1000
       - name: Run deterministic seeded fuzzer
         run: python3 -m doorkeeper.fuzz --iterations 2000 --seed 42
-      - name: Run scanner baseline evaluations
+      - name: Run held-out scanner & classifier corpus evaluations
         run: |
           python3 eval/scanner_eval.py
           python3 eval/classifier_eval.py
-      - name: Upload evaluation report artifacts
+      - name: Upload evaluation and performance report artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -33,3 +37,4 @@ jobs:
           path: |
             eval/results/latest.json
             eval/results/latest.md
+            eval/results/perf.json
