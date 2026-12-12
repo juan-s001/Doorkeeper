@@ -1,0 +1,130 @@
+"""Tests for OS-level sandboxing (doorkeeper/os_sandbox.py) and sandboxed execution."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from doorkeeper import os_sandbox
+from doorkeeper.guard import Guard
+from doorkeeper.policy import Policy
+from doorkeeper.real_tools import execute as real_execute
+
+
+class TestOSSandbox(unittest.TestCase):
+    def test_seatbelt_profile_denies_default_credentials_and_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sb_root = Path(tmp) / "sandbox"
+            tmp_dir = Path(tmp) / "ephemeral"
+            sb_root.mkdir()
+            tmp_dir.mkdir()
+            profile = os_sandbox.generate_seatbelt_profile(sb_root, tmp_dir, allow_network=False)
+            self.assertIn("(version 1)", profile)
+            self.assertIn("(deny default)", profile)
+            self.assertIn("(deny network*)", profile)
+            self.assertIn(".ssh", profile)
+            self.assertIn(".aws", profile)
+            self.assertIn(str(sb_root.resolve()), profile)
+            self.assertIn(str(tmp_dir.resolve()), profile)
+
+    def test_seatbelt_profile_allows_network_when_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = os_sandbox.generate_seatbelt_profile(
+                Path(tmp), Path(tmp), allow_network=True
+            )
+            self.assertIn("(allow network-outbound)", profile)
+            self.assertNotIn("(deny network*)", profile)
+
+    def test_env_scrubbing_strips_preload_and_dyld_vars(self):
+        dirty = {
+            "PATH": "/usr/bin:/bin",
+            "LD_PRELOAD": "/tmp/evil.so",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+            "DYLD_LIBRARY_PATH": "/tmp/lib",
+            "BASH_ENV": "/tmp/rc",
+            "SAFE_VAR": "ok",
+        }
+        cleaned = os_sandbox._scrub_env(dirty)
+        self.assertEqual(cleaned["SAFE_VAR"], "ok")
+        for forbidden in ("LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "BASH_ENV"):
+            self.assertNotIn(forbidden, cleaned)
+
+    def test_strict_mode_fails_closed_when_backend_unavailable(self):
+        policy = Policy("ops", "key-ops", {"run_command"}, 30, sandbox_root="data/")
+        with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="none"):
+            with self.assertRaises(os_sandbox.SandboxUnavailableError):
+                os_sandbox.run_sandboxed(
+                    ["ls"], policy, require_os_sandbox=True
+                )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                g = Guard(
+                    policies={"key-ops": policy},
+                    audit_path=str(Path(tmp) / "audit.jsonl"),
+                    executor=real_execute,
+                )
+                with mock.patch.dict(os.environ, {"REQUIRE_OS_SANDBOX": "1"}):
+                    dec = g.handle("key-ops", "run_command", {"command": "ls data"})
+                self.assertEqual(dec.decision, "BLOCK")
+                self.assertEqual(dec.reason, "tool_error:SandboxUnavailableError")
+
+    def test_dev_commands_require_active_os_sandbox(self):
+        policy = Policy("ops", "key-ops", {"run_command"}, 30, sandbox_root="data/")
+        with tempfile.TemporaryDirectory() as tmp:
+            g = Guard(policies={"key-ops": policy}, audit_path=str(Path(tmp) / "audit.jsonl"))
+            with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="none"):
+                self.assertEqual(
+                    g.validate("key-ops", "run_command", {"command": "git status"}).reason,
+                    "command_not_allowed",
+                )
+            with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="seatbelt"):
+                self.assertEqual(
+                    g.validate("key-ops", "run_command", {"command": "git status"}).decision,
+                    "ALLOW",
+                )
+                self.assertEqual(
+                    g.validate("key-ops", "run_command", {"command": "git push origin main"}).reason,
+                    "command_not_allowed",
+                )
+
+    def test_live_kernel_sandbox_blocks_ssh_and_network_when_available(self):
+        backend = os_sandbox.detect_sandbox_backend()
+        if backend == "none":
+            self.skipTest("No kernel sandbox backend available in nested/current environment")
+
+        policy = Policy("ops", "key-ops", {"run_command"}, 30, sandbox_root="data/")
+        # Attempt to read ~/.ssh/id_rsa or ~/.ssh inside sandbox must fail at kernel level
+        ssh_dir = Path.home() / ".ssh"
+        if ssh_dir.exists():
+            res = os_sandbox.run_sandboxed(
+                [sys.executable, "-c", f"import os; os.listdir({str(ssh_dir)!r})"],
+                policy,
+                allow_network=False,
+                require_os_sandbox=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+
+        # Attempt to open an outbound TCP socket when allow_network=False must fail (EPERM/EACCES)
+        if backend == "seatbelt":
+            net_res = os_sandbox.run_sandboxed(
+                [
+                    sys.executable, "-c",
+                    "import socket; s = socket.socket(); s.settimeout(1); s.connect(('1.1.1.1', 443))",
+                ],
+                policy,
+                allow_network=False,
+                require_os_sandbox=True,
+            )
+            self.assertNotEqual(net_res.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

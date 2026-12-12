@@ -21,6 +21,7 @@ import subprocess
 import sys
 from typing import IO, Any
 
+from . import os_sandbox
 from .guard import Decision, Guard
 from .mcp_server import SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS, build_guard_from_env
 from .policy import Policy, ToolRule, load_policies, save_policies
@@ -47,21 +48,43 @@ class MCPUpstreamError(RuntimeError):
 class MCPUpstreamProcess:
     """Manages a child stdio MCP server process over newline-delimited JSON-RPC 2.0."""
 
-    def __init__(self, command: list[str], *, cwd: str | None = None, env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        policy: Policy | None = None,
+        sandbox: bool = False,
+        allow_network: bool = False,
+        require_os_sandbox: bool | None = None,
+    ):
         if not command or not all(isinstance(arg, str) and arg for arg in command):
             raise ValueError("upstream command must be a non-empty list of strings")
         self.command = list(command)
-        self._proc = subprocess.Popen(
-            self.command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            env=env,
-            text=True,
-            bufsize=1,
-            shell=False,
-        )
+        self._sandbox_cleanup = None
+        use_sandbox = sandbox or os_sandbox.is_require_os_sandbox(require_os_sandbox)
+        if use_sandbox:
+            self._proc, self._sandbox_cleanup = os_sandbox.popen_sandboxed(
+                self.command,
+                policy,
+                cwd=cwd,
+                allow_network=allow_network,
+                require_os_sandbox=require_os_sandbox,
+                env=env,
+            )
+        else:
+            self._proc = subprocess.Popen(
+                self.command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                env=env,
+                text=True,
+                bufsize=1,
+                shell=False,
+            )
 
     @property
     def pid(self) -> int:
@@ -129,6 +152,11 @@ class MCPUpstreamProcess:
                     pipe.close()
                 except OSError:
                     pass
+        if self._sandbox_cleanup is not None:
+            try:
+                self._sandbox_cleanup()
+            finally:
+                self._sandbox_cleanup = None
 
 
 class MCPProxy:
@@ -469,6 +497,9 @@ def run_wrap(
     audit_path: str | None = None,
     approvals_path: str | None = None,
     scanner: str | None = None,
+    sandbox: bool = False,
+    allow_network: bool = False,
+    require_os_sandbox: bool | None = None,
     stdin: IO[str] | None = None,
     stdout: IO[str] | None = None,
 ) -> int:
@@ -491,6 +522,13 @@ def run_wrap(
         else:
             resolved_key = "key-research-123"
 
-    upstream = MCPUpstreamProcess(upstream_cmd)
+    policy = guard.policies.get(resolved_key)
+    upstream = MCPUpstreamProcess(
+        upstream_cmd,
+        policy=policy,
+        sandbox=sandbox,
+        allow_network=allow_network,
+        require_os_sandbox=require_os_sandbox,
+    )
     proxy = MCPProxy(upstream=upstream, guard=guard, agent_key=resolved_key)
     return proxy.serve_stdio(stdin=stdin, stdout=stdout)

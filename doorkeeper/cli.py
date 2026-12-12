@@ -41,6 +41,9 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
         audit_path=args.audit,
         approvals_path=args.approvals,
         scanner=args.scanner,
+        sandbox=args.sandbox,
+        allow_network=args.allow_network,
+        require_os_sandbox=True if args.require_os_sandbox else None,
     )
 
 
@@ -149,6 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     p_wrap.add_argument("--audit", help="Audit log path (JSONL or SQLite).")
     p_wrap.add_argument("--approvals", help="Pending approvals JSON path.")
     p_wrap.add_argument("--scanner", choices=["regex", "classifier"], help="Output scanner backend.")
+    p_wrap.add_argument("--sandbox", action="store_true", help="Run wrapped MCP server inside OS sandbox.")
+    p_wrap.add_argument("--allow-network", action="store_true", help="Allow outbound network inside OS sandbox.")
+    p_wrap.add_argument(
+        "--require-os-sandbox",
+        action="store_true",
+        help="Fail closed if OS sandbox (Seatbelt/Landlock) is unavailable.",
+    )
     p_wrap.add_argument("upstream_cmd", nargs=argparse.REMAINDER, help="Upstream MCP server command after `--`.")
     p_wrap.set_defaults(func=_cmd_wrap)
 

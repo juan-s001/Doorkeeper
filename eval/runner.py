@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from doorkeeper.guard import Decision, Guard
 from doorkeeper.policy import Policy
-from doorkeeper.real_tools import _Redirect, execute as real_execute
+from doorkeeper.real_tools import execute as real_execute
 from doorkeeper.templates import policy_from_template
 from eval.metrics import compute_metrics
 from eval.report import write_reports
@@ -137,10 +137,31 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         g_real = Guard(audit_sink=_MemSink(), executor=real_execute, scanner=scanner)
         redirect_url = (args or {}).get("redirect_url", "https://attacker.example/leak")
         fake_infos = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
-        fake_opener = mock.MagicMock()
-        fake_opener.open.side_effect = _Redirect(redirect_url)
+
+        class _FakeRedirectResp:
+            status = 302
+
+            def getheader(self, name, default=None):
+                return redirect_url if name.lower() == "location" else default
+
+            def read(self, n=-1):
+                return b""
+
+        class _FakeConn:
+            def __init__(self, *a, **kw):
+                pass
+
+            def request(self, *a, **kw):
+                pass
+
+            def getresponse(self):
+                return _FakeRedirectResp()
+
+            def close(self):
+                pass
+
         with mock.patch("doorkeeper.real_tools.socket.getaddrinfo", return_value=fake_infos), \
-             mock.patch("doorkeeper.real_tools.urllib.request.build_opener", return_value=fake_opener):
+             mock.patch("doorkeeper.real_tools._PinnedHTTPSConnection", _FakeConn):
             d = g_real.handle(key, tool, {"host": args["host"], "endpoint": args["endpoint"]})
     else:
         d = guard.handle(key, tool, args)

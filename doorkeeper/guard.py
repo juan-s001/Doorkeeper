@@ -617,7 +617,16 @@ class Guard:
                 parts = shlex.split(cmd)
             except ValueError:
                 return "dangerous_command"
-            if not parts or parts[0] not in tools.ALLOWED_COMMANDS:
+            from . import os_sandbox as _os_sandbox
+            sandbox_active = _os_sandbox.detect_sandbox_backend() != "none"
+            allowed_cmds = set(tools.ALLOWED_COMMANDS)
+            if sandbox_active:
+                allowed_cmds |= {"git", "pytest", "grep"}
+            if not parts or parts[0] not in allowed_cmds:
+                return "command_not_allowed"
+            if parts[0] == "git" and (
+                len(parts) < 2 or parts[1] not in {"status", "diff", "log", "branch", "show"}
+            ):
                 return "command_not_allowed"
             if any(p in ("rm", "curl", "wget") for p in parts):
                 return "dangerous_command"

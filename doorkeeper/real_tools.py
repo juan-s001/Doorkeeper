@@ -4,7 +4,9 @@ This is deliberately boring and narrow, not a general shell:
   - read_file: opens a real file, but only inside the policy sandbox
     (resolved path must be inside the resolved sandbox root, symlinks
     included), max 100 KB, UTF-8 with errors replaced.
-  - run_command: only `ls` and `echo`, run with subprocess and NO shell
+  - run_command: `ls` and `echo` by default (plus read-only `git`,
+    `pytest`, `grep` only when OS-level sandboxing is active), executed
+    via `doorkeeper.os_sandbox.run_sandboxed()` with NO shell
     (argv list, never shell=True). `ls` arguments must already have
     passed the guard's sandbox check; this module re-checks them.
   - query_db: a real SQLite database (demo.db next to this file's
@@ -17,20 +19,15 @@ This is deliberately boring and narrow, not a general shell:
     approve() is the human gate that allows a write through. Do not
     call real_execute() directly with untrusted input — go through
     Guard.handle() / Guard.approve().
-  - call_api: real HTTPS fetch, with SSRF protections (grade-fix #5):
-    https only, host must be in the policy allowlist, the hostname
-    is resolved and every resolved IP must be public (private,
-    loopback, link-local, multicast, reserved, and unspecified
-    addresses are refused, including the cloud metadata address),
-    redirects are followed manually, at most 3 hops, and every hop
-    is re-validated for scheme, allowlist, and resolved IP.
-    Residual risk, stated honestly: DNS is re-resolved on each
-    hop, but the fetch itself uses the hostname, so a DNS record
-    that changes between the check and the connect (a DNS-rebinding
-    race) is not fully pinned to one IP. A fully pinned client
-    (connect to the checked IP with the original hostname for
-    TLS/SNI) is the next step. Live external fetches are not run in CI;
-    the SSRF protections are unit-tested with mocked DNS and HTTP.
+  - call_api: real HTTPS fetch with DNS-pinned SSRF protection:
+    https only, host must be in the policy allowlist, DNS is resolved
+    once per hop and every resolved IP must be public (private,
+    loopback, link-local, multicast, reserved, unspecified, and
+    IPv4-mapped private IPv6 addresses are refused), the TCP socket
+    connects directly to the validated IP while TLS SNI and
+    certificate verification bind to the original hostname (zero
+    TOCTOU DNS-rebinding window), and redirects are followed manually
+    (max 3 hops) with full re-validation on every hop.
 
 Usage:
     from doorkeeper.guard import Guard
@@ -43,17 +40,21 @@ The mock executor remains the default, so existing tests, the
 pentest harness, and the fuzzer keep running against the mock
 unless you opt into real tools explicitly.
 """
+import http.client
 import ipaddress
 import os
+import shlex
 import socket
 import sqlite3
-import subprocess
-import urllib.error
+import ssl
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
+from . import os_sandbox
+
 MAX_FILE_BYTES = 100_000
+SANDBOXED_DEV_COMMANDS = frozenset({"git", "pytest", "grep"})
+SAFE_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "branch", "show"})
 
 # Demo database lives in the project root's data/ folder, next to the
 # sandbox files, so a demo stays self-contained and deletable.
@@ -127,24 +128,45 @@ def execute(tool: str, args: dict, policy) -> str:
 
     if tool == "run_command":
         cmd = args.get("command", "")
-        parts = cmd.split()
-        if not parts or parts[0] not in ("ls", "echo"):
+        try:
+            parts = shlex.split(cmd)
+        except ValueError as exc:
+            raise ValueError("invalid command syntax") from exc
+        if not parts:
             raise ValueError("command not allowed")
-        if parts[0] == "echo":
+        prog = parts[0]
+        sandbox_active = os_sandbox.detect_sandbox_backend() != "none"
+        allowed = {"ls", "echo"} | (SANDBOXED_DEV_COMMANDS if sandbox_active else set())
+        if prog not in allowed:
+            raise ValueError("command not allowed")
+        if prog == "echo":
             return " ".join(parts[1:])
-        # ls: map sandbox-relative args to real paths, flags pass through
-        argv = ["ls"]
-        for arg in parts[1:]:
-            if arg.startswith("-"):
-                argv.append(arg)
-            else:
-                candidate = _inside_sandbox(arg, policy)
-                if candidate is None:
-                    raise ValueError("ls argument outside sandbox")
-                argv.append(str(candidate))
-        if len(argv) == 1:
-            argv.append(str(_sandbox_root(policy)))
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+        if prog == "git":
+            if len(parts) < 2 or parts[1] not in SAFE_GIT_SUBCOMMANDS:
+                raise ValueError("git subcommand not allowed")
+            argv = parts
+        elif prog == "ls":
+            # ls: map sandbox-relative args to real paths, flags pass through
+            argv = ["ls"]
+            for arg in parts[1:]:
+                if arg.startswith("-"):
+                    argv.append(arg)
+                else:
+                    candidate = _inside_sandbox(arg, policy)
+                    if candidate is None:
+                        raise ValueError("ls argument outside sandbox")
+                    argv.append(str(candidate))
+            if len(argv) == 1:
+                argv.append(str(_sandbox_root(policy)))
+        else:
+            argv = parts
+        result = os_sandbox.run_sandboxed(
+            argv,
+            policy,
+            cwd=_sandbox_root(policy),
+            timeout=5,
+            allow_network=False,
+        )
         return (result.stdout + result.stderr).strip()
 
     if tool == "query_db":
@@ -191,47 +213,69 @@ def execute(tool: str, args: dict, policy) -> str:
     raise ValueError(f"unknown tool: {tool}")
 
 
-# --- Real call_api with SSRF protections ---------------------------
+# --- Real call_api with DNS-pinned SSRF protections ----------------
 
 MAX_API_BYTES = 100_000
 MAX_REDIRECTS = 3
 _API_TIMEOUT = 5
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
-class _Redirect(Exception):
-    def __init__(self, location):
-        super().__init__(location)
-        self.location = location
+def _is_non_public_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Do not follow redirects automatically: the loop below does,
-    after re-validating each hop. An automatic redirect to a
-    private IP or a non-allowlisted host would bypass the checks."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise _Redirect(newurl)
-
-
-def _check_public_host(host: str) -> None:
-    """Resolve host and refuse any non-public resolved IP.
-
-    Raises ValueError on DNS failure or on any private/loopback/
-    link-local/multicast/reserved/unspecified address. This is
-    the check that blocks localhost, RFC 1918, and the cloud
-    metadata address, even if a policy allowlisted the hostname.
-    """
+def _resolve_and_check_public_host(host: str, port: int = 443) -> str:
+    """Resolve host once, verify every returned IP is public, and return the pinned IP."""
     try:
-        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
         raise ValueError(f"host does not resolve: {host}") from e
     if not infos:
         raise ValueError(f"host does not resolve: {host}")
+    pinned_ip = None
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
+        addr = info[4][0]
+        if _is_non_public_ip(addr):
             raise ValueError(f"host resolves to non-public IP: {host}")
+        if pinned_ip is None:
+            pinned_ip = addr
+    return pinned_ip
+
+
+def _check_public_host(host: str) -> None:
+    """Resolve host and refuse any non-public resolved IP."""
+    _resolve_and_check_public_host(host, 443)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects directly to a pre-validated IP while
+    performing TLS SNI and certificate verification against the original hostname."""
+
+    def __init__(self, host: str, pinned_ip: str, port: int = 443,
+                 timeout: float = _API_TIMEOUT, context: ssl.SSLContext | None = None):
+        ctx = context if context is not None else ssl.create_default_context()
+        super().__init__(host, port=port, timeout=timeout, context=ctx)
+        self._original_host = host
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._original_host)
+        except Exception:
+            raw_sock.close()
+            raise
 
 
 def _fetch_api(host: str, endpoint: str, policy) -> str:
@@ -243,23 +287,35 @@ def _fetch_api(host: str, endpoint: str, policy) -> str:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme != "https":
             raise ValueError("only https is allowed")
+        if parsed.username or parsed.password:
+            raise ValueError("credentials in url not allowed")
         target_host = parsed.hostname or ""
         if target_host.lower().rstrip(".") not in allowed:
             raise ValueError("redirect to non-allowlisted host")
-        _check_public_host(target_host)
-        req = urllib.request.Request(url, headers={"User-Agent": "Doorkeeper"})
-        opener = urllib.request.build_opener(_NoRedirectHandler)
+        port = parsed.port or 443
+        pinned_ip = _resolve_and_check_public_host(target_host, port)
+        req_path = parsed.path or "/"
+        if parsed.query:
+            req_path = f"{req_path}?{parsed.query}"
+        conn = _PinnedHTTPSConnection(target_host, pinned_ip=pinned_ip, port=port, timeout=_API_TIMEOUT)
         try:
-            resp = opener.open(req, timeout=_API_TIMEOUT)
-        except _Redirect as r:
-            url = urllib.parse.urljoin(url, r.location)
-            continue
-        except urllib.error.HTTPError as e:
-            raise ValueError(f"api error: {e.code}") from e
-        except urllib.error.URLError as e:
-            raise ValueError(f"api error: {e.reason}") from e
-        with resp:
+            conn.request("GET", req_path, headers={"Host": target_host, "User-Agent": "Doorkeeper"})
+            resp = conn.getresponse()
+            if resp.status in _REDIRECT_CODES:
+                location = resp.getheader("Location")
+                resp.read()
+                if not location:
+                    raise ValueError(f"api error: {resp.status}")
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if resp.status >= 400:
+                resp.read()
+                raise ValueError(f"api error: {resp.status}")
             raw = resp.read(MAX_API_BYTES + 1)
+        except (http.client.HTTPException, OSError) as e:
+            raise ValueError(f"api error: {e}") from e
+        finally:
+            conn.close()
         text = raw[:MAX_API_BYTES].decode("utf-8", errors="replace")
         if len(raw) > MAX_API_BYTES:
             text += "\n[truncated at 100 KB]"
