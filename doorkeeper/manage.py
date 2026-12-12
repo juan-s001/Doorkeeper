@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from doorkeeper.policy import Policy, load_policies, save_policies
+from doorkeeper.templates import TEMPLATES
 
 
 def _load(path):
@@ -47,10 +48,7 @@ def main(argv=None):
     p.add_argument("--tables", nargs="*")
     p.add_argument("--tenant")
     p.add_argument("--expires-in-minutes", type=float)
-    p.add_argument("--template", choices=["lockdown", "research-readonly",
-                                          "data-analyst", "support-api",
-                                          "ci-compliance", "ops-limited",
-                                          "sandbox-developer"],
+    p.add_argument("--template", choices=sorted(TEMPLATES),
                    help="Start from a template, then customise with the other flags. "
                         "Templates cannot disable protected rules (see templates.py).")
     args = p.parse_args(argv)

@@ -29,6 +29,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+doorkeeper = "doorkeeper.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/juan-s001/Doorkeeper"
 Repository = "https://github.com/juan-s001/Doorkeeper"

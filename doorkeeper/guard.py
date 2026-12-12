@@ -9,7 +9,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 from .audit import AuditLog
 from .classifier import scan_output_classified
@@ -315,7 +315,7 @@ class Guard:
             pass
 
     # --- Approvals ---------------------------------------------------
-    def _create_approval(self, policy, tool_name, args):
+    def _create_approval(self, policy, tool_name, args, reason="destructive_sql_requires_approval"):
         # Full UUID hex, not 8 chars: an 8-char id is only 32 bits
         # and guessable if an approval endpoint is ever exposed.
         # Approve/reject already require admin auth, but defence in
@@ -333,7 +333,7 @@ class Guard:
             "expires_at": now + self.approval_ttl_seconds,
         }
         self._save_approvals()
-        d = Decision("NEEDS_APPROVAL", "destructive_sql_requires_approval",
+        d = Decision("NEEDS_APPROVAL", reason,
                      approval_id=approval_id)
         if not self._audit(policy, tool_name, d):
             self.pending_approvals.pop(approval_id, None)
@@ -551,10 +551,42 @@ class Guard:
                     return None, self._create_approval(policy, tool_name, args)
                 return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
         rule_spec = policy.tool_rules.get(tool_name)
-        if isinstance(rule_spec, dict) and rule_spec.get("requires_approval"):
-            if policy.requires_approval_for_high_risk:
-                return None, self._create_approval(policy, tool_name, args)
-            return None, self._decide("BLOCK", "high_risk_tool_blocked", tool_name, policy)
+        if isinstance(rule_spec, dict):
+            # Schema-driven SQL args on third-party MCP tools
+            for sql_key in rule_spec.get("sql_args") or ():
+                if sql_key in args and isinstance(args[sql_key], str):
+                    sql_val = args[sql_key]
+                    if DESTRUCTIVE_SQL.search(sql_val) or not _is_single_read_only_query(sql_val):
+                        if policy.requires_approval_for_high_risk:
+                            return None, self._create_approval(
+                                policy, tool_name, args, reason="destructive_sql_requires_approval"
+                            )
+                        return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
+            # Argument-level approval patterns (list of regexes or {arg_key: regex})
+            ap = rule_spec.get("approval_patterns")
+            ap_matched = False
+            if isinstance(ap, list):
+                for val in args.values():
+                    if isinstance(val, str) and any(re.search(pat, val) for pat in ap):
+                        ap_matched = True
+                        break
+            elif isinstance(ap, dict):
+                for arg_key, pat in ap.items():
+                    if arg_key in args and isinstance(args[arg_key], str) and re.search(pat, args[arg_key]):
+                        ap_matched = True
+                        break
+            if ap_matched:
+                if policy.requires_approval_for_high_risk:
+                    return None, self._create_approval(
+                        policy, tool_name, args, reason="arg_pattern_requires_approval"
+                    )
+                return None, self._decide("BLOCK", "high_risk_arg_blocked", tool_name, policy)
+            if rule_spec.get("requires_approval"):
+                if policy.requires_approval_for_high_risk:
+                    return None, self._create_approval(
+                        policy, tool_name, args, reason="tool_requires_approval"
+                    )
+                return None, self._decide("BLOCK", "high_risk_tool_blocked", tool_name, policy)
         return policy, None
 
     def _handle_locked(self, agent_key: str, tool_name: str, args: dict) -> Decision:
@@ -645,17 +677,48 @@ class Guard:
                     val = _as_str(args[arg_key])
                     if val is None or not re.match(pat, val):
                         return "arg_pattern_mismatch"
-            for path_key in rule_spec.get("sandbox_paths") or ():
+            path_keys = list(rule_spec.get("sandbox_paths") or ()) + list(rule_spec.get("path_args") or ())
+            for path_key in path_keys:
                 if path_key in args:
-                    val = _as_str(args[path_key])
-                    if val is None or _canonical_sandbox_path(val, policy.sandbox_root) is None:
-                        return "path_traversal"
+                    raw_val = args[path_key]
+                    if isinstance(raw_val, list):
+                        if not raw_val or not all(
+                            isinstance(x, str) and _canonical_sandbox_path(x, policy.sandbox_root) is not None
+                            for x in raw_val
+                        ):
+                            return "path_traversal"
+                    else:
+                        val = _as_str(raw_val)
+                        if val is None or _canonical_sandbox_path(val, policy.sandbox_root) is None:
+                            return "path_traversal"
             allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
             for host_key in rule_spec.get("allowed_hosts") or ():
                 if host_key in args:
                     val = _as_str(args[host_key])
                     if val is None or val.strip().lower().rstrip(".") not in allowed_norm:
                         return "host_not_allowed"
+            for url_key in rule_spec.get("url_args") or ():
+                if url_key in args:
+                    val = _as_str(args[url_key])
+                    if val is None or not val.strip():
+                        return "host_not_allowed"
+                    parsed_url = urlparse(val.strip())
+                    if parsed_url.scheme not in ("http", "https"):
+                        return "scheme_not_allowed"
+                    if parsed_url.username or parsed_url.password:
+                        return "host_not_allowed"
+                    uhost = (parsed_url.hostname or "").strip().lower().rstrip(".")
+                    if not uhost or uhost not in allowed_norm:
+                        return "host_not_allowed"
+            for sql_key in rule_spec.get("sql_args") or ():
+                if sql_key in args:
+                    sql_val = _as_str(args[sql_key])
+                    if sql_val is None or not sql_val.strip():
+                        return "empty_query"
+                    if policy.allowed_tables and _is_single_read_only_query(sql_val):
+                        bad = [t for t in _query_tables(sql_val) if t not in policy.allowed_tables]
+                        if bad:
+                            return "table_not_allowed"
         return None
 
     def _decide(self, decision, reason, tool_name, policy):

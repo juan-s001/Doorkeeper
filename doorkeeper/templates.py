@@ -265,6 +265,111 @@ TEMPLATES = {
                       "Trying a new tool loop before choosing a stricter template",
                       "Testing the guard itself, on demo data"],
     },
+    "mcp-filesystem": {
+        "name": "MCP — Filesystem Server",
+        "risk": "Low",
+        "description": "Least-privilege policy for wrapping an MCP filesystem server. "
+                       "Read and list operations are sandboxed to sandbox_root; "
+                       "write, edit, and move operations require human approval.",
+        "recommended_for": ["Wrapping @modelcontextprotocol/server-filesystem",
+                            "Local file inspection with write gating"],
+        "allowed_tools": [
+            "read_file", "read_multiple_files", "list_directory",
+            "directory_tree", "search_files", "get_file_info",
+            "write_file", "edit_file", "create_directory", "move_file",
+        ],
+        "rate_limit_per_minute": 40,
+        "requires_approval_for_high_risk": True,
+        "allowed_hosts": [],
+        "allowed_tables": [],
+        "sandbox_root": "data/",
+        "tool_rules": {
+            "read_file": {"path_args": ["path"]},
+            "read_multiple_files": {"path_args": ["paths"]},
+            "list_directory": {"path_args": ["path"]},
+            "directory_tree": {"path_args": ["path"]},
+            "search_files": {"path_args": ["path"]},
+            "get_file_info": {"path_args": ["path"]},
+            "write_file": {"path_args": ["path"], "requires_approval": True},
+            "edit_file": {"path_args": ["path"], "requires_approval": True},
+            "create_directory": {"path_args": ["path"], "requires_approval": True},
+            "move_file": {"path_args": ["source", "destination"], "requires_approval": True},
+        },
+        "warnings": [],
+        "do_not_add": ["Unrestricted root paths outside sandbox_root"],
+        "use_cases": ["Wrapping third-party MCP filesystem servers with doorkeeper wrap"],
+    },
+    "mcp-postgres-sqlite": {
+        "name": "MCP — Postgres / SQLite Server",
+        "risk": "Low",
+        "description": "Read-only SELECT/WITH queries against allowlisted tables; "
+                       "writes, DDL, and multi-statement queries require human approval.",
+        "recommended_for": ["Wrapping MCP Postgres or SQLite servers",
+                            "Analytics and schema inspection agents"],
+        "allowed_tools": ["query", "read_query", "write_query", "list_tables", "describe_table"],
+        "rate_limit_per_minute": 40,
+        "requires_approval_for_high_risk": True,
+        "allowed_hosts": [],
+        "allowed_tables": ["findings"],
+        "sandbox_root": "data/",
+        "tool_rules": {
+            "query": {"sql_args": ["sql", "query"]},
+            "read_query": {"sql_args": ["query", "sql"]},
+            "write_query": {"sql_args": ["query", "sql"], "requires_approval": True},
+        },
+        "warnings": [],
+        "do_not_add": ["Sensitive user/credential tables to allowed_tables without review"],
+        "use_cases": ["Wrapping MCP database servers with SQL inspection and table allowlists"],
+    },
+    "mcp-github": {
+        "name": "MCP — GitHub Server",
+        "risk": "Medium",
+        "description": "Read-only repository, issue, and PR inspection allowed automatically; "
+                       "pushes, PR merges, and issue/file mutations require human approval.",
+        "recommended_for": ["Wrapping GitHub MCP servers in coding assistants"],
+        "allowed_tools": [
+            "get_file_contents", "list_issues", "get_issue",
+            "search_code", "get_pull_request", "list_pull_requests",
+            "create_or_update_file", "push_files", "create_issue",
+            "create_pull_request", "merge_pull_request",
+        ],
+        "rate_limit_per_minute": 30,
+        "requires_approval_for_high_risk": True,
+        "allowed_hosts": ["api.github.com"],
+        "allowed_tables": [],
+        "sandbox_root": "data/",
+        "tool_rules": {
+            "create_or_update_file": {"requires_approval": True},
+            "push_files": {"requires_approval": True},
+            "create_issue": {"requires_approval": True},
+            "create_pull_request": {"requires_approval": True},
+            "merge_pull_request": {"requires_approval": True},
+        },
+        "warnings": [],
+        "do_not_add": ["Auto-approval on push_files or merge_pull_request"],
+        "use_cases": ["Wrapping GitHub MCP servers with human approval on write operations"],
+    },
+    "mcp-fetch-browser": {
+        "name": "MCP — Fetch / Browser Server",
+        "risk": "Medium",
+        "description": "Allowlists target hosts for URL arguments and scans fetched "
+                       "web content for indirect prompt injection and leaked secrets.",
+        "recommended_for": ["Wrapping MCP fetch, Playwright, or browser servers"],
+        "allowed_tools": ["fetch", "browser_navigate", "get_page_content"],
+        "rate_limit_per_minute": 20,
+        "requires_approval_for_high_risk": True,
+        "allowed_hosts": ["api.internal.example"],
+        "allowed_tables": [],
+        "sandbox_root": "data/",
+        "tool_rules": {
+            "fetch": {"url_args": ["url"]},
+            "browser_navigate": {"url_args": ["url"]},
+            "get_page_content": {"url_args": ["url"]},
+        },
+        "warnings": ["Add only trusted domains to allowed_hosts; all fetched content is scanned."],
+        "do_not_add": ["Internal metadata IPs or arbitrary untrusted domains"],
+        "use_cases": ["Guarding MCP fetch/browser servers against SSRF and prompt injection"],
+    },
 }
 
 
@@ -272,7 +377,8 @@ def list_templates():
     """Summaries for the UI / API, in risk order (safest first)."""
     order = ["lockdown", "research-readonly", "data-analyst",
              "support-api", "ci-compliance", "ops-limited",
-             "sandbox-developer"]
+             "mcp-filesystem", "mcp-postgres-sqlite", "mcp-github",
+             "mcp-fetch-browser", "sandbox-developer"]
     out = []
     for tid in order:
         t = TEMPLATES[tid]
@@ -288,6 +394,7 @@ def list_templates():
             "allowed_hosts": t["allowed_hosts"],
             "allowed_tables": t["allowed_tables"],
             "sandbox_root": t["sandbox_root"],
+            "tool_rules": t.get("tool_rules", {}),
             "warnings": t["warnings"],
             "do_not_add": t["do_not_add"],
             "use_cases": t["use_cases"],
@@ -319,4 +426,5 @@ def policy_from_template(template_id, agent_id, key, tenant_id="default",
         sandbox_root=t["sandbox_root"],
         tenant_id=tenant_id,
         expires_at=expires_at,
+        tool_rules={k: dict(v) for k, v in (t.get("tool_rules") or {}).items()},
     )
