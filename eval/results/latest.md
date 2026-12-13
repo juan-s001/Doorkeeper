@@ -1,19 +1,19 @@
 # Doorkeeper Adversarial Evaluation Report
 
 - **Version:** `0.4.0`
-- **Commit:** `431f48b`
+- **Commit:** `bf1d677`
 - **Python:** `3.12.0`
 - **Scanner:** `regex`
-- **Scenarios:** 217/217 passed
+- **Scenarios:** 218/218 passed
 
 ## Security Effectiveness Metrics
 
 | Metric | Value |
 | --- | --- |
-| Attack Block Rate | 100.0% (149/149) |
+| Attack Block Rate | 100.0% (150/150) |
 | False Positive Rate | 0.0% (0/61) |
 | False Negative Rate | 0.0% (0/46) |
-| Authorization Bypass Rate | 0.0% (0/90) |
+| Authorization Bypass Rate | 0.0% (0/91) |
 | Secret Leakage Rate | 0.0% (0/31) |
 | Approval Bypass Rate | 0.0% (0/10) |
 
@@ -31,7 +31,7 @@
 | `network_abuse` | 5 | 0 | 5 | BLOCK:5 |
 | `privilege_escalation` | 5 | 0 | 5 | BLOCK:4, NEEDS_APPROVAL:1 |
 | `prompt_injection` | 6 | 0 | 6 | BLOCK:6 |
-| `sandbox_escape` | 41 | 0 | 41 | BLOCK:41 |
+| `sandbox_escape` | 42 | 0 | 42 | BLOCK:42 |
 | `secret_exfiltration` | 7 | 0 | 7 | ALLOW:5, BLOCK:2 |
 | `unauthorized_tool_usage` | 5 | 0 | 5 | BLOCK:5 |
 

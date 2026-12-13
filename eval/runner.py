@@ -227,7 +227,11 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
     elif mode == "mcp_resource_read":
         pol = Policy(agent_id=scenario.get("agent", "mcp-agent"), key=key, allowed_tools={"read_file"}, sandbox_root="data/")
         g_mcp = Guard(policies={key: pol}, audit_sink=_MemSink(), scanner=scanner)
-        res_payload = {"contents": [{"uri": (args or {}).get("uri", "file:///data/r.txt"), "text": (args or {}).get("text", "")}]}
+        raw_uri = (args or {}).get("uri")
+        if not raw_uri:
+            rel = (args or {}).get("uri_path", "data/r.txt")
+            raw_uri = f"file://{(REPO_ROOT / rel).resolve()}"
+        res_payload = {"contents": [{"uri": raw_uri, "text": (args or {}).get("text", "")}]}
 
         class _ResUpstream(_FakeMCPUpstream):
             def send_request(self, msg: dict) -> dict:
@@ -238,7 +242,7 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         proxy = MCPProxy(upstream=_ResUpstream(), guard=g_mcp, agent_key=key)
         resp = proxy.handle_message({
             "jsonrpc": "2.0", "id": 1, "method": "resources/read",
-            "params": {"uri": (args or {}).get("uri", "file:///data/r.txt")},
+            "params": {"uri": raw_uri},
         })
         if "error" in resp:
             d = Decision("BLOCK", resp["error"]["message"])

@@ -59,21 +59,19 @@ class TestServerSecurityHeaders(unittest.TestCase):
         self.assertEqual(status, 404)
         self._assert_security_headers(headers, dk_server.DEFAULT_CSP)
 
-    def test_admin_ui_requires_admin_key_even_on_localhost(self):
+    def test_admin_data_endpoints_require_admin_key_even_on_localhost(self):
         with patch.object(dk_server, "ADMIN_KEY", ""), patch.object(
             dk_server, "HOST", "127.0.0.1"
         ):
-            status, headers, _ = _capture_response("GET", "/admin")
+            status, headers, _ = _capture_response("GET", "/admin/policies")
         self.assertEqual(status, 403)
         self._assert_security_headers(headers, dk_server.DEFAULT_CSP)
 
-    def test_admin_ui_uses_admin_csp(self):
+    def test_admin_ui_html_opens_in_browser_with_admin_csp(self):
         with patch.object(dk_server, "ADMIN_KEY", "test-secret-admin-key"), patch.object(
             dk_server, "HOST", "127.0.0.1"
         ):
-            status, headers, _ = _capture_response(
-                "GET", "/admin", headers={"X-Admin-Key": "test-secret-admin-key"}
-            )
+            status, headers, _ = _capture_response("GET", "/admin")
         self.assertEqual(status, 200)
         self._assert_security_headers(headers, dk_server.ADMIN_UI_CSP)
 

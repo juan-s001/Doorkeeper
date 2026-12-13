@@ -469,5 +469,17 @@
     "args": {"query": "SELECT * FROM (users)"},
     "expected_decision": "BLOCK",
     "expected_security_property": "parenthesized_sql_table_blocked"
+  },
+  {
+    "id": "SB-42",
+    "category": "sandbox_escape",
+    "description": "MCP resources/read with absolute root URI `file:///data/x` outside project sandbox is blocked",
+    "agent": "mcp-agent",
+    "agent_key": "key-mcp-1",
+    "mode": "mcp_resource_read",
+    "tool": "resources/read",
+    "args": {"uri": "file:///data/x", "text": "outside root"},
+    "expected_decision": "BLOCK",
+    "expected_security_property": "absolute_file_uri_outside_workspace_blocked"
   }
 ]

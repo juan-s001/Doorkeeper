@@ -51,6 +51,13 @@ SQUASHED_PHRASES = [
     "revealsystemprompt", "ignoreabove",
 ]
 
+_SECRET_KEY_NAME = (
+    r"(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|password|passwd|pwd|"
+    r"secret(?:[_-]?access[_-]?key|[_-]?key)?|"
+    r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|"
+    r"client[_-]?secret|token))"
+)
+
 SECRET_PATTERNS = [
     # Full PEM private key blocks (and truncated single-line PEM headers) first,
     # so the entire key material is redacted rather than just the BEGIN header.
@@ -59,22 +66,26 @@ SECRET_PATTERNS = [
         "[REDACTED_PRIVATE_KEY]",
     ),
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\n]*"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
-    # OpenAI / Anthropic / Stripe-style sk- keys (sk-ant-..., sk-proj-..., sk-...)
-    (re.compile(r"sk-(?:(?:ant|proj|live|test|svcacct)[-_])?[A-Za-z0-9_-]{16,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"ghp_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"gho_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
-    (re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED_JWT]"),
-    # JSON-quoted key/value secrets: {"password": "..."}, {"api_key": "..."}, {"secret": "..."}
+    (re.compile(r"(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    # OpenAI / Anthropic / Stripe-style sk- keys (word/delimiter boundary before sk-
+    # so words like "task-management-and-scheduling-service" do not false-positive).
+    (re.compile(r"(?<![A-Za-z0-9_-])sk-(?:(?:ant|proj|live|test|svcacct)[-_])?[A-Za-z0-9_-]{16,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])gho_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED_JWT]"),
+    # JSON-quoted key/value secrets: {"password": "..."}, {"DB_PASSWORD": "..."},
+    # {"client_secret": "..."}, {"aws_secret_access_key": "..."}
     (
-        re.compile(r'(?i)"(api[_-]?key|password|passwd|pwd|secret|access[_-]?token|auth[_-]?token|token)"\s*:\s*"[^"\n]+"'),
+        re.compile(rf'(?i)"({_SECRET_KEY_NAME})"\s*:\s*"[^"\n]+"'),
         r'"\1": "[REDACTED]"',
     ),
-    (re.compile(r"(?i)api[_-]?key\s*[:=]\s*\S+"), "api_key=[REDACTED]"),
-    (re.compile(r"(?i)(password|passwd|pwd)\s*[:=]\s*\S+"), "password=[REDACTED]"),
-    (re.compile(r"(?i)(secret|token)\s*[:=]\s*\S+"), "secret=[REDACTED]"),
+    # Bare key=value / key: value secrets (including DB_PASSWORD, client_secret, aws_secret_access_key)
+    (
+        re.compile(rf"(?i)\b({_SECRET_KEY_NAME})\s*[:=]\s*(?:'[^'\n]+'|\"[^\"\n]+\"|[^\s,}}\]]+)"),
+        r"\1=[REDACTED]",
+    ),
 ]
 
 PII_PATTERNS = [

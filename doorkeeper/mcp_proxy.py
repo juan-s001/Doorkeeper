@@ -20,11 +20,13 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import IO, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from . import os_sandbox
-from .guard import Decision, Guard, _canonical_sandbox_path
+from .guard import Decision, Guard
+from .real_tools import _workspace_root
 
 _SAFE_NOTIFICATIONS = frozenset({
     "notifications/initialized",
@@ -287,11 +289,85 @@ class MCPProxy:
                 return self._error(req_id, -32602, "Invalid params: uri required")
             return self._handle_resource_read(req_id, msg, params["uri"].strip())
 
-        # Forward initialize, ping, resources/list, prompts/*, etc. transparently.
+        if method == "prompts/get":
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str) or not params["name"].strip():
+                return self._error(req_id, -32602, "Invalid params: prompt name required")
+            return self._handle_prompt_get(req_id, msg, params["name"].strip())
+
+        # Forward initialize, ping, resources/list, prompts/list, etc. and scan any upstream errors.
         try:
-            return self.upstream.send_request(msg)
+            resp = self.upstream.send_request(msg)
         except MCPUpstreamError as exc:
             return self._error(req_id, -32000, f"Upstream error: {exc}")
+        if isinstance(resp, dict) and "error" in resp:
+            return self._scan_upstream_error(req_id, method, resp)
+        return resp
+
+    def _scan_payload(
+        self, tool_name: str, obj: Any, reasons: list[str], depth: int = 0
+    ) -> tuple[Any, Decision | None]:
+        """Recursively scan and redact every string/blob inside an MCP JSON payload."""
+        if depth > 32:
+            return obj, None
+        if isinstance(obj, str):
+            scan_dec = self.guard.scan_result(self.agent_key, tool_name, obj, audit=False)
+            if scan_dec.decision == "BLOCK":
+                return None, scan_dec
+            if scan_dec.reason and scan_dec.reason != "ok":
+                reasons.append(scan_dec.reason)
+            return scan_dec.output, None
+        if isinstance(obj, list):
+            new_list = []
+            for item in obj:
+                cleaned_item, block_dec = self._scan_payload(tool_name, item, reasons, depth + 1)
+                if block_dec is not None:
+                    return None, block_dec
+                new_list.append(cleaned_item)
+            return new_list, None
+        if isinstance(obj, dict):
+            new_dict = {}
+            for k, v in obj.items():
+                if k == "blob" and isinstance(v, str):
+                    try:
+                        decoded_blob = base64.b64decode(v).decode("utf-8", errors="ignore")
+                    except Exception:
+                        decoded_blob = ""
+                    if decoded_blob:
+                        scan_dec = self.guard.scan_result(
+                            self.agent_key, tool_name, decoded_blob, audit=False
+                        )
+                        if scan_dec.decision == "BLOCK":
+                            return None, scan_dec
+                        if scan_dec.reason and scan_dec.reason != "ok":
+                            reasons.append(scan_dec.reason)
+                            new_dict[k] = base64.b64encode(
+                                scan_dec.output.encode("utf-8")
+                            ).decode("ascii")
+                            continue
+                    new_dict[k] = v
+                    continue
+                cleaned_v, block_dec = self._scan_payload(tool_name, v, reasons, depth + 1)
+                if block_dec is not None:
+                    return None, block_dec
+                new_dict[k] = cleaned_v
+            return new_dict, None
+        return obj, None
+
+    def _scan_upstream_error(self, req_id: Any, tool_name: str, upstream_resp: dict[str, Any]) -> dict[str, Any]:
+        """Scan upstream JSON-RPC error messages and data before returning to client."""
+        err = upstream_resp.get("error")
+        reasons: list[str] = []
+        cleaned_err, block_dec = self._scan_payload(tool_name, err, reasons)
+        if block_dec is not None:
+            self._audit_final(tool_name, block_dec)
+            return self._error(
+                req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({block_dec.reason})"
+            )
+        reason = ";".join(dict.fromkeys(["upstream_rpc_error"] + reasons))
+        self._audit_final(tool_name, Decision("ALLOW", reason))
+        out = dict(upstream_resp)
+        out["error"] = cleaned_err
+        return out
 
     def _handle_tool_call(
         self,
@@ -345,87 +421,21 @@ class MCPProxy:
             return self._error(req_id, -32000, f"Upstream error: {exc}")
 
         if "error" in upstream_resp:
-            self._audit_final(tool_name, Decision("ALLOW", "upstream_rpc_error"))
-            return upstream_resp
+            return self._scan_upstream_error(req_id, tool_name, upstream_resp)
 
-        # 3. Scan every upstream content block before returning to the client.
+        # 3. Recursively scan every upstream content / resource / structuredContent field.
         result = upstream_resp.get("result")
-        if not isinstance(result, dict):
-            scan_dec = self.guard.scan_result(self.agent_key, tool_name, json.dumps(result))
-            if scan_dec.decision == "BLOCK":
-                return self._result(
-                    req_id,
-                    self._tool_text(
-                        f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason}).",
-                        is_error=True,
-                    ),
-                )
-            return upstream_resp
-
-        sanitized_result = dict(result)
-        content = result.get("content")
         reasons: list[str] = []
-
-        if isinstance(content, list):
-            new_content = []
-            for item in content:
-                if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    scan_dec = self.guard.scan_result(
-                        self.agent_key, tool_name, item["text"], audit=False
-                    )
-                    if scan_dec.decision == "BLOCK":
-                        self._audit_final(tool_name, scan_dec)
-                        return self._result(
-                            req_id,
-                            self._tool_text(
-                                f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason}).",
-                                is_error=True,
-                            ),
-                        )
-                    if scan_dec.reason and scan_dec.reason != "ok":
-                        reasons.append(scan_dec.reason)
-                    new_item = dict(item)
-                    new_item["text"] = scan_dec.output
-                    new_content.append(new_item)
-                else:
-                    # Also scan non-text / JSON blocks fail-closed for embedded injections.
-                    serialized = json.dumps(item)
-                    scan_dec = self.guard.scan_result(
-                        self.agent_key, tool_name, serialized, audit=False
-                    )
-                    if scan_dec.decision == "BLOCK":
-                        self._audit_final(tool_name, scan_dec)
-                        return self._result(
-                            req_id,
-                            self._tool_text(
-                                f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason}).",
-                                is_error=True,
-                            ),
-                        )
-                    if scan_dec.reason and scan_dec.reason != "ok":
-                        reasons.append(scan_dec.reason)
-                        new_content.append({"type": "text", "text": scan_dec.output})
-                    else:
-                        new_content.append(item)
-            sanitized_result["content"] = new_content
-
-        if "structuredContent" in result and result["structuredContent"] is not None:
-            sc_serialized = json.dumps(result["structuredContent"])
-            scan_dec = self.guard.scan_result(
-                self.agent_key, tool_name, sc_serialized, audit=False
+        sanitized_result, block_dec = self._scan_payload(tool_name, result, reasons)
+        if block_dec is not None:
+            self._audit_final(tool_name, block_dec)
+            return self._result(
+                req_id,
+                self._tool_text(
+                    f"BLOCKED by Doorkeeper output scanner ({block_dec.reason}).",
+                    is_error=True,
+                ),
             )
-            if scan_dec.decision == "BLOCK":
-                self._audit_final(tool_name, scan_dec)
-                return self._result(
-                    req_id,
-                    self._tool_text(
-                        f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason}).",
-                        is_error=True,
-                    ),
-                )
-            if scan_dec.reason and scan_dec.reason != "ok":
-                reasons.append(scan_dec.reason)
-                sanitized_result["structuredContent"] = {"redacted": scan_dec.output}
 
         final_reason = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
         if granted_id:
@@ -441,9 +451,6 @@ class MCPProxy:
         """Validate `resources/read` URI against policy and scan returned resource contents."""
         tool_name = "resources/read"
         policy = self.guard.policies.get(self.agent_key)
-        # Validate agent auth, expiry, rate limit, and allowlist via Guard.validate
-        # (accept either explicit `resources/read` or `read_file`? Fail closed: require `resources/read`
-        # unless `read_file` is allowed and URI is inside sandbox_root).
         if policy is None:
             self._audit_final(tool_name, Decision("BLOCK", "unknown_agent_key"))
             return self._error(req_id, -32001, "BLOCKED by Doorkeeper (unknown_agent_key)")
@@ -453,8 +460,20 @@ class MCPProxy:
 
         parsed_uri = urlparse(uri)
         if parsed_uri.scheme == "file":
-            raw_path = parsed_uri.path.lstrip("/")
-            if parsed_uri.path.startswith("//") or _canonical_sandbox_path(raw_path, policy.sandbox_root) is None:
+            if parsed_uri.netloc not in ("", "localhost"):
+                self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
+            raw_path = unquote(parsed_uri.path)
+            if "\x00" in raw_path or not raw_path.startswith("/"):
+                self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
+            sandbox_root = (_workspace_root() / policy.sandbox_root).resolve()
+            try:
+                candidate = Path(raw_path).resolve()
+            except Exception:
+                self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
+            if not candidate.is_relative_to(sandbox_root):
                 self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
         elif parsed_uri.scheme in ("http", "https"):
@@ -478,53 +497,55 @@ class MCPProxy:
             return self._error(req_id, -32000, f"Upstream error: {exc}")
 
         if "error" in upstream_resp:
-            self._audit_final(tool_name, Decision("ALLOW", "upstream_rpc_error"))
-            return upstream_resp
+            return self._scan_upstream_error(req_id, tool_name, upstream_resp)
 
         result = upstream_resp.get("result")
-        if not isinstance(result, dict):
-            scan_dec = self.guard.scan_result(self.agent_key, tool_name, json.dumps(result))
-            if scan_dec.decision == "BLOCK":
-                return self._error(req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})")
-            return upstream_resp
-
-        sanitized_result = dict(result)
-        contents = result.get("contents")
         reasons: list[str] = []
-        if isinstance(contents, list):
-            new_contents = []
-            for item in contents:
-                if not isinstance(item, dict):
-                    new_contents.append(item)
-                    continue
-                new_item = dict(item)
-                if isinstance(item.get("text"), str):
-                    scan_dec = self.guard.scan_result(self.agent_key, tool_name, item["text"], audit=False)
-                    if scan_dec.decision == "BLOCK":
-                        self._audit_final(tool_name, scan_dec)
-                        return self._error(
-                            req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})"
-                        )
-                    if scan_dec.reason and scan_dec.reason != "ok":
-                        reasons.append(scan_dec.reason)
-                    new_item["text"] = scan_dec.output
-                if isinstance(item.get("blob"), str):
-                    try:
-                        decoded_blob = base64.b64decode(item["blob"]).decode("utf-8", errors="ignore")
-                    except Exception:
-                        decoded_blob = ""
-                    if decoded_blob:
-                        scan_dec = self.guard.scan_result(self.agent_key, tool_name, decoded_blob, audit=False)
-                        if scan_dec.decision == "BLOCK":
-                            self._audit_final(tool_name, scan_dec)
-                            return self._error(
-                                req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({scan_dec.reason})"
-                            )
-                        if scan_dec.reason and scan_dec.reason != "ok":
-                            reasons.append(scan_dec.reason)
-                            new_item["blob"] = base64.b64encode(scan_dec.output.encode("utf-8")).decode("ascii")
-                new_contents.append(new_item)
-            sanitized_result["contents"] = new_contents
+        sanitized_result, block_dec = self._scan_payload(tool_name, result, reasons)
+        if block_dec is not None:
+            self._audit_final(tool_name, block_dec)
+            return self._error(
+                req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({block_dec.reason})"
+            )
+
+        final_reason = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
+        if not self._audit_final(tool_name, Decision("ALLOW", final_reason)):
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (audit_failure)")
+        return self._result(req_id, sanitized_result)
+
+    def _handle_prompt_get(self, req_id: Any, original_msg: dict[str, Any], prompt_name: str) -> dict[str, Any]:
+        """Validate auth/rate-limits for `prompts/get` and scan returned prompt messages."""
+        tool_name = f"prompts/get:{prompt_name}"
+        policy = self.guard.policies.get(self.agent_key)
+        if policy is None:
+            self._audit_final(tool_name, Decision("BLOCK", "unknown_agent_key"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (unknown_agent_key)")
+        import time as _time
+        if policy.expires_at is not None and _time.time() > policy.expires_at:
+            self._audit_final(tool_name, Decision("BLOCK", "key_expired"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (key_expired)")
+        if not self.guard.limiter.allow(f"{policy.agent_id}:{tool_name}", policy.rate_limit_per_minute) \
+                or not self.guard.agent_limiter.allow(policy.agent_id, policy.rate_limit_per_minute):
+            self._audit_final(tool_name, Decision("BLOCK", "rate_limit_exceeded"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (rate_limit_exceeded)")
+
+        try:
+            upstream_resp = self.upstream.send_request(original_msg)
+        except MCPUpstreamError as exc:
+            self._audit_final(tool_name, Decision("BLOCK", f"upstream_error:{type(exc).__name__}"))
+            return self._error(req_id, -32000, f"Upstream error: {exc}")
+
+        if "error" in upstream_resp:
+            return self._scan_upstream_error(req_id, tool_name, upstream_resp)
+
+        result = upstream_resp.get("result")
+        reasons: list[str] = []
+        sanitized_result, block_dec = self._scan_payload(tool_name, result, reasons)
+        if block_dec is not None:
+            self._audit_final(tool_name, block_dec)
+            return self._error(
+                req_id, -32001, f"BLOCKED by Doorkeeper output scanner ({block_dec.reason})"
+            )
 
         final_reason = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
         if not self._audit_final(tool_name, Decision("ALLOW", final_reason)):

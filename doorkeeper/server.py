@@ -159,7 +159,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"status": "ok"})
             return
         if parsed.path == "/admin":
-            if not self._admin_ok():
+            # Serve the static HTML shell openly (after Host/Origin checks) so
+            # browsers can load the page and prompt for X-Admin-Key; all data
+            # and mutation endpoints (/admin/*) still require X-Admin-Key.
+            if not self._host_and_origin_ok():
                 self.send_response(403)
                 self.end_headers()
                 return
