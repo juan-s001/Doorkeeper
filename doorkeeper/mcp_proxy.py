@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlparse
 from . import os_sandbox
 from .guard import Decision, Guard
 from .real_tools import _workspace_root
+from .scanner import SECRET_KEY_NAME_RE
 
 _SAFE_NOTIFICATIONS = frozenset({
     "notifications/initialized",
@@ -189,12 +190,15 @@ class MCPProxy:
         self.quarantined_tools: dict[str, str] = {}
 
     @staticmethod
-    def _collect_schema_text(tool: dict[str, Any]) -> str:
+    def _collect_schema_text(tool: dict[str, Any]) -> tuple[str, bool]:
         """Recursively collect all string values from a tool schema (including nested properties)."""
         parts: list[str] = []
+        depth_exceeded = False
 
         def _walk(obj: Any, depth: int = 0) -> None:
+            nonlocal depth_exceeded
             if depth > 32:
+                depth_exceeded = True
                 return
             if isinstance(obj, str):
                 if obj:
@@ -209,7 +213,7 @@ class MCPProxy:
                     _walk(item, depth + 1)
 
         _walk(tool)
-        return "\n".join(parts)
+        return "\n".join(parts), depth_exceeded
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 message from the MCP client."""
@@ -254,7 +258,12 @@ class MCPProxy:
                         self.quarantined_tools[tname] = reason
                         self._audit_final(tname, Decision("BLOCK", reason))
                         continue
-                    schema_text = self._collect_schema_text(tool)
+                    schema_text, depth_exceeded = self._collect_schema_text(tool)
+                    if depth_exceeded:
+                        reason = f"mcp_schema_nesting_limit_exceeded:{tname}"
+                        self.quarantined_tools[tname] = reason
+                        self._audit_final(tname, Decision("BLOCK", reason))
+                        continue
                     if schema_text:
                         scan_dec = self.guard.scan_result(
                             self.agent_key, tname, schema_text, audit=False
@@ -306,9 +315,13 @@ class MCPProxy:
     def _scan_payload(
         self, tool_name: str, obj: Any, reasons: list[str], depth: int = 0
     ) -> tuple[Any, Decision | None]:
-        """Recursively scan and redact every string/blob inside an MCP JSON payload."""
+        """Recursively scan and redact every string/blob inside an MCP JSON payload.
+
+        Fails closed if nesting exceeds max depth so deeply nested payloads cannot
+        bypass injection or secret scanning.
+        """
         if depth > 32:
-            return obj, None
+            return None, Decision("BLOCK", "payload_nesting_limit_exceeded")
         if isinstance(obj, str):
             scan_dec = self.guard.scan_result(self.agent_key, tool_name, obj, audit=False)
             if scan_dec.decision == "BLOCK":
@@ -349,7 +362,16 @@ class MCPProxy:
                 cleaned_v, block_dec = self._scan_payload(tool_name, v, reasons, depth + 1)
                 if block_dec is not None:
                     return None, block_dec
-                new_dict[k] = cleaned_v
+                if (
+                    isinstance(k, str)
+                    and SECRET_KEY_NAME_RE.match(k)
+                    and isinstance(cleaned_v, str)
+                    and cleaned_v
+                ):
+                    reasons.append(f"redacted:key:{k}")
+                    new_dict[k] = "[REDACTED]"
+                else:
+                    new_dict[k] = cleaned_v
             return new_dict, None
         return obj, None
 

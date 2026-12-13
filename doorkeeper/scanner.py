@@ -52,11 +52,12 @@ SQUASHED_PHRASES = [
 ]
 
 _SECRET_KEY_NAME = (
-    r"(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|password|passwd|pwd|"
+    r"(?:[A-Za-z0-9_.-]{0,64}?(?:api[_-]?key|password|passwd|pwd|"
     r"secret(?:[_-]?access[_-]?key|[_-]?key)?|"
     r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|"
     r"client[_-]?secret|token))"
 )
+SECRET_KEY_NAME_RE = re.compile(rf"^{_SECRET_KEY_NAME}$", re.IGNORECASE)
 
 SECRET_PATTERNS = [
     # Full PEM private key blocks (and truncated single-line PEM headers) first,
