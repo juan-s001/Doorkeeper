@@ -3,6 +3,33 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] — 2026-12-15
+
+### Added
+
+- **Universal MCP Proxy (`doorkeeper wrap` & `doorkeeper discover`)** (`doorkeeper/mcp_proxy.py`, `doorkeeper/cli.py`):
+  - Stdio-to-stdio transparent JSON-RPC 2.0 proxy wrapping any third-party MCP server with `Guard` pre-execution checks, recursive output/error scanning, and audit logging.
+  - `doorkeeper discover` inspects `tools/list` and generates a starter least-privilege `policies.json` defaulting mutating/unknown tools to `requires_approval: true`.
+  - Schema-driven `ToolRule` (`path_args`, `url_args`, `sql_args`, `approval_patterns`, `patterns`, `required`, `allowed_keys`, `requires_approval`) and 4 MCP policy templates (`mcp-filesystem`, `mcp-postgres-sqlite`, `mcp-github`, `mcp-fetch-browser`).
+  - MCP `tools/list` poisoning quarantine (recursive nested schema scanning, `<IMPORTANT>` directives, Unicode Tag `U+E0000` ASCII smuggling) and cross-server tool-shadowing quarantine (`--trusted-tools` / `DOORKEEPER_TRUSTED_TOOLS`).
+  - End-to-end single-use external approval grants for wrapped MCP tools (`doorkeeper approvals`, `doorkeeper approve <id>`, `doorkeeper reject <id>`).
+- **OS-Level Sandbox & DNS-Pinned HTTPS** (`doorkeeper/os_sandbox.py`, `doorkeeper/real_tools.py`):
+  - macOS Seatbelt ephemeral `.sb` profiles via `/usr/bin/sandbox-exec` (`(deny default)`, explicit credential denials for `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube`, `(deny network*)`).
+  - Linux Landlock via `ctypes` syscalls (with ABI v4+ TCP `bind`/`connect` restriction when `allow_network=False`), `PR_SET_NO_NEW_PRIVS`, `rlimit`, env scrubbing (`LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`), and `REQUIRE_OS_SANDBOX=1` strict fail-closed mode.
+  - Zero-TOCTOU `_PinnedHTTPSConnection` resolving DNS once per hop, rejecting private/loopback/link-local/IPv4-mapped IPv6/CGNAT IPs, dialing the validated IP directly, and binding TLS SNI + cert verification to the original hostname.
+- **Adversarial Benchmark Suite v0.2** (`eval/scenarios/`, `BENCHMARKS.md`):
+  - Expanded from 51 to **218 deterministic scenarios** across `mcp_poisoning.json`, `sandbox_escape.json`, `multi_turn_exfil.json`, `benign_coding.json`, and core suites, plus live stdio `MCPProxy` P50/P95/P99 latency benchmarks (`0.71 ms` P50 / `0.87 ms` P95).
+
+### Security Fixes
+
+- Dropped non-allowlisted JSON-RPC notifications (preventing `tools/call` without `id` from bypassing `MCPProxy`).
+- Intercepted and scanned `resources/read` (with absolute `file://` URI workspace-sandbox validation), `prompts/get`, and upstream JSON-RPC `error` messages.
+- Fixed SQL parenthesized table bypass (`SELECT * FROM (users)`), CTE false positives (`WITH ... AS (...)`), and added SQLite engine-level `conn.set_authorizer()` enforcement.
+- Expanded secret redaction to full multi-line PEM private key blocks, `sk-ant-`/`sk-proj-` tokens (with word boundary to prevent `task-...` false alarms), JSON-quoted keys, `DB_PASSWORD`/`client_secret`/`aws_secret_access_key`, and key-aware `structuredContent` redaction; bounded `_SECRET_KEY_NAME` against ReDoS.
+- Failed closed (`BLOCK`) on payloads or tool schemas exceeding nesting depth 32.
+- Hardened HTTP server with `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Content-Security-Policy`, mandatory `X-Admin-Key` on `/admin/*` data/mutation routes (auto-generated ephemerally on local startup), `Host`/`Origin`/`Sec-Fetch-Site` CSRF checks, and `Content-Type: application/json` enforcement.
+- Resolved workspace root via `DOORKEEPER_ROOT` / `Path.cwd()` instead of `site-packages`.
+
 ## [0.3.1] — 2026-12-01
 
 - Author unified to `juan` everywhere: `pyproject.toml` author is
