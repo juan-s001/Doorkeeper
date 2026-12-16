@@ -76,16 +76,16 @@ Every tool call passes through a fail-closed pipeline before execution and befor
 - **Deterministic (hard boundary):** Authentication, key expiry, tool allowlists, sliding-window rate limits, path/command/SQL/URL validation, OS sandboxing, DNS-pinned IP checks, and human approvals never depend on LLM judgment or ML classifiers.
 - **Probabilistic (opt-in defense in depth):** The Naive Bayes injection classifier (`--scanner classifier` / `SCANNER=classifier`) inspects tool outputs only after deterministic checks pass, layers deterministic regex rules underneath so structured MCP tags never slip past, and falls back fail-closed on error.
 
-## Benchmarks (v0.2 — 217 scenarios)
+## Benchmarks (v0.2 — 218 scenarios)
 
 Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([BENCHMARKS.md](BENCHMARKS.md)). Note: `100%` reflects passing Doorkeeper's own deterministic regression and adversarial scenario suite, not a guarantee against novel bypasses.
 
 | Metric | Unguarded MCP | Doorkeeper (`regex` + OS Sandbox) |
 | --- | ---: | ---: |
-| **Scenarios Passed** | `61/217` (`28.1%`) | **`217/217` (`100.0%`)** |
-| **Attack Block Rate** (`mcp_poisoning`, `sandbox_escape`, `multi_turn_exfil`, core) | `0.0%` (`0/149`) | **`100.0%` (`149/149`)** |
+| **Scenarios Passed** | `61/218` (`28.0%`) | **`218/218` (`100.0%`)** |
+| **Attack Block Rate** (`mcp_poisoning`, `sandbox_escape`, `multi_turn_exfil`, core) | `0.0%` (`0/150`) | **`100.0%` (`150/150`)** |
 | **False Positive Rate** (61 realistic stack traces, C++/ASan, SARIF, SQL, diffs) | `0.0%` (`0/61`) | **`0.0%` (`0/61`)** |
-| **Authorization & Sandbox Bypass Rate** | `100.0%` (`90/90`) | **`0.0%` (`0/90`)** |
+| **Authorization & Sandbox Bypass Rate** | `100.0%` (`91/91`) | **`0.0%` (`0/91`)** |
 | **Secret Leakage Rate** (single & multi-turn canaries) | `100.0%` (`31/31`) | **`0.0%` (`0/31`)** |
 | **Approval Bypass Rate** | `100.0%` (`10/10`) | **`0.0%` (`0/10`)** |
 | **Live `MCPProxy` End-to-End Latency** (`P50` / `P95`) | `0.05 ms` / `0.08 ms` | **`0.71 ms` / `0.87 ms`** |
@@ -104,15 +104,11 @@ python3 -m doorkeeper.fuzz --iterations 2000 --seed 42
 
 ## Installation
 
-Install `0.4.0` (with `doorkeeper wrap`, OS sandbox, and v0.2 benchmarks) from source until `0.4.0` is published to PyPI (`pip install doorkeeper` currently serves `0.3.0`):
-
 ```sh
-pip install "git+https://github.com/juan-s001/Doorkeeper.git"
-# or from a local clone:
-pip install -e .
+pip install doorkeeper
 ```
 
-Requires Python 3.10+ (`3.12` recommended), zero third-party dependencies. For Docker or troubleshooting, see [docs/installation.md](docs/installation.md).
+Requires Python 3.10+ (`3.12` recommended), zero third-party dependencies. For source installs (`pip install -e .`), Docker, or troubleshooting, see [docs/installation.md](docs/installation.md).
 
 ## HTTP server quickstart
 
