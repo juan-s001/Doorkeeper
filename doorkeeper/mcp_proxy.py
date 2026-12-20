@@ -27,7 +27,7 @@ from urllib.parse import unquote, urlparse
 from . import os_sandbox
 from .guard import Decision, Guard
 from .real_tools import _workspace_root
-from .scanner import SECRET_KEY_NAME_RE
+from .scanner import is_secret_key_name
 
 _SAFE_NOTIFICATIONS = frozenset({
     "notifications/initialized",
@@ -364,9 +364,12 @@ class MCPProxy:
                     return None, block_dec
                 if (
                     isinstance(k, str)
-                    and SECRET_KEY_NAME_RE.match(k)
-                    and isinstance(cleaned_v, str)
-                    and cleaned_v
+                    and is_secret_key_name(k)
+                    and cleaned_v is not None
+                    and not isinstance(cleaned_v, bool)
+                    and cleaned_v != ""
+                    and cleaned_v != []
+                    and cleaned_v != {}
                 ):
                     reasons.append(f"redacted:key:{k}")
                     new_dict[k] = "[REDACTED]"

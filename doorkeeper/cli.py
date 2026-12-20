@@ -132,6 +132,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         eval_argv.append("--strict")
     if args.scanner:
         eval_argv.extend(["--scanner", args.scanner])
+    if args.no_write:
+        eval_argv.append("--no-write")
     return int(eval_main(eval_argv) or 0)
 
 
@@ -209,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     p_eval = sub.add_parser("eval", help="Run Doorkeeper's adversarial evaluation suite.")
     p_eval.add_argument("--strict", action="store_true", help="Exit non-zero if any scenario fails.")
     p_eval.add_argument("--scanner", choices=["regex", "classifier"], default="regex")
+    p_eval.add_argument("--no-write", action="store_true", help="Do not write latest.{json,md} report files.")
     p_eval.set_defaults(func=_cmd_eval)
 
     parsed = parser.parse_args(argv_list)

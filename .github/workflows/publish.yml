@@ -6,7 +6,25 @@ name: Publish to PyPI
   workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit, security, and adversarial evaluation gates
+        run: |
+          python3 -m unittest tests/test_*.py -v
+          python3 -m doorkeeper eval --strict
+
   build-and-publish:
+    needs: test
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -18,14 +36,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run unit, security, and adversarial evaluation gates
-        run: |
-          python3 -m unittest tests/test_*.py -v
-          python3 -m doorkeeper eval --strict
       - name: Build sdist and wheel
         run: |
           python3 -m pip install --upgrade pip build twine
           python3 -m build
           python3 -m twine check dist/*
+      - name: Smoke-test installed wheel outside repo
+        run: |
+          python3 -m venv /tmp/dk-wheel-test
+          /tmp/dk-wheel-test/bin/pip install dist/*.whl
+          (cd /tmp && /tmp/dk-wheel-test/bin/doorkeeper eval --strict --no-write)
       - name: Publish package to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1

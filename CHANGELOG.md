@@ -3,6 +3,15 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] — 2026-12-18
+
+### Fixed
+
+- Packaged `eval` and `eval/scenarios/*.json` in `pyproject.toml` (with read-only `site-packages` report fallback and `--no-write` flag on `doorkeeper eval`) so `doorkeeper eval --strict` works cleanly from a `pip install doorkeeper` wheel.
+- Redacted secret-named fields in MCP structured payloads when their values are lists, nested objects, or numbers (not just strings), while preserving boolean flags.
+- Excluded pagination and cursor token names (`nextPageToken`, `page_token`, `cursorToken`, `continuation_token`, `syncToken`, etc.) from secret redaction so API pagination is not broken.
+- Expanded `.github/workflows/publish.yml` to test Python `3.10`, `3.11`, and `3.12` and smoke-test `doorkeeper eval --strict` from the freshly built wheel before publishing to PyPI.
+
 ## [0.4.0] — 2026-12-15
 
 ### Added

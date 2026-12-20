@@ -325,9 +325,10 @@ def scan_output_classified(text, classifier=None, threshold=0.0):
     redacted = text
     reasons = [f"classifier:ok:log_odds={odds:.2f}"]
     for regex, repl in SECRET_PATTERNS + PII_PATTERNS:
-        if regex.search(redacted):
+        updated = regex.sub(repl, redacted)
+        if updated != redacted:
             reasons.append(f"redacted:{regex.pattern[:30]}")
-            redacted = regex.sub(repl, redacted)
+            redacted = updated
     return False, redacted, reasons
 
 

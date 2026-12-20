@@ -51,13 +51,46 @@ SQUASHED_PHRASES = [
     "revealsystemprompt", "ignoreabove",
 ]
 
+_PAGINATION_TOKEN_PREFIX = (
+    r"(?:next|prev|previous|page|cursor|continuation|pagination|sync|resume|offset|scroll|batch|stream)"
+    r"(?:[_-]?page)?"
+)
 _SECRET_KEY_NAME = (
-    r"(?:[A-Za-z0-9_.-]{0,64}?(?:api[_-]?key|password|passwd|pwd|"
-    r"secret(?:[_-]?access[_-]?key|[_-]?key)?|"
-    r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|"
-    r"client[_-]?secret|token))"
+    r"(?:[A-Za-z0-9_.-]{0,64}?(?:"
+    r"api[_-]?keys?|passwords?|passwds?|pwd|"
+    r"secrets?(?:[_-]?access[_-]?keys?|[_-]?keys?)?|"
+    r"access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|private[_-]?keys?|"
+    r"client[_-]?secrets?|tokens?"
+    r"))"
+)
+_NON_SECRET_TOKEN_KEY_RE = re.compile(
+    rf"^(?:[A-Za-z0-9_.-]{{0,64}}?)?{_PAGINATION_TOKEN_PREFIX}[_-]?tokens?$",
+    re.IGNORECASE,
 )
 SECRET_KEY_NAME_RE = re.compile(rf"^{_SECRET_KEY_NAME}$", re.IGNORECASE)
+
+
+def is_secret_key_name(key: str) -> bool:
+    """Return True if a dict/config key name represents a secret (excluding pagination/cursor tokens)."""
+    if not isinstance(key, str) or not key:
+        return False
+    if _NON_SECRET_TOKEN_KEY_RE.match(key):
+        return False
+    return bool(SECRET_KEY_NAME_RE.match(key))
+
+
+def _redact_json_kv(match: re.Match) -> str:
+    key = match.group(1)
+    if _NON_SECRET_TOKEN_KEY_RE.match(key):
+        return match.group(0)
+    return f'"{key}": "[REDACTED]"'
+
+
+def _redact_bare_kv(match: re.Match) -> str:
+    key = match.group(1)
+    if _NON_SECRET_TOKEN_KEY_RE.match(key):
+        return match.group(0)
+    return f"{key}=[REDACTED]"
 
 SECRET_PATTERNS = [
     # Full PEM private key blocks (and truncated single-line PEM headers) first,
@@ -80,12 +113,12 @@ SECRET_PATTERNS = [
     # {"client_secret": "..."}, {"aws_secret_access_key": "..."}
     (
         re.compile(rf'(?i)"({_SECRET_KEY_NAME})"\s*:\s*"[^"\n]+"'),
-        r'"\1": "[REDACTED]"',
+        _redact_json_kv,
     ),
     # Bare key=value / key: value secrets (including DB_PASSWORD, client_secret, aws_secret_access_key)
     (
         re.compile(rf"(?i)\b({_SECRET_KEY_NAME})\s*[:=]\s*(?:'[^'\n]+'|\"[^\"\n]+\"|[^\s,}}\]]+)"),
-        r"\1=[REDACTED]",
+        _redact_bare_kv,
     ),
 ]
 
@@ -176,7 +209,8 @@ def scan_output(text: str):
         return True, "[BLOCKED: tool output contained an instruction override]", reasons
     redacted = text
     for regex, repl in SECRET_PATTERNS + PII_PATTERNS:
-        if regex.search(redacted):
+        updated = regex.sub(repl, redacted)
+        if updated != redacted:
             reasons.append(f"redacted:{regex.pattern[:30]}")
-            redacted = regex.sub(repl, redacted)
+            redacted = updated
     return False, redacted, reasons

@@ -417,7 +417,7 @@ def run_evaluation(
     results = [_run_one(s, scanner=scanner) for s in scenarios]
     summary = compute_metrics(results)
     metadata = {
-        "version": "0.4.0",
+        "version": "0.4.1",
         "dataset_version": "0.2",
         "commit": _git_commit(),
         "python": platform.python_version(),
@@ -427,7 +427,11 @@ def run_evaluation(
     }
     payload = {"metadata": metadata, "summary": summary, "results": results}
     if output_dir is not None:
-        write_reports(output_dir, payload)
+        try:
+            write_reports(output_dir, payload)
+        except OSError:
+            # Installed site-packages may be read-only; fall back to cwd.
+            write_reports(Path.cwd() / "doorkeeper-eval-results", payload)
     return payload
 
 

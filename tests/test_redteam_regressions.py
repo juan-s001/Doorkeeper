@@ -469,6 +469,59 @@ class TestRedTeamRegressions(unittest.TestCase):
         self.assertEqual(len(cleaned), len(crafted))
         self.assertLess(elapsed, 2.0, f"scan_output took {elapsed:.2f}s on 40k input (ReDoS)")
 
+    def test_14_secret_lists_objects_numbers_redacted_and_pagination_tokens_preserved(self):
+        # 1. Pagination/cursor tokens must NOT be redacted in text or JSON
+        pag_text = (
+            '{"nextPageToken": "CAES_PAGE_2", "page_token": "cur_99", '
+            '"cursorToken": "abc123", "continuation_token": "cont_45"} '
+            'syncToken=sync_88'
+        )
+        blocked, cleaned, reasons = scan_output(pag_text)
+        self.assertFalse(blocked)
+        self.assertEqual(cleaned, pag_text)
+        self.assertEqual(reasons, [])
+
+        # 2. Structured secret fields holding lists, nested objects, or numbers ARE redacted,
+        #    while pagination tokens and boolean flags remain intact.
+        with tempfile.TemporaryDirectory() as tmp:
+            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            g = Guard(policies={"key-a": pol}, audit_path=str(Path(tmp) / "audit.jsonl"))
+            up = _RecordingUpstream(call_result={
+                "content": [{"type": "text", "text": "ok"}],
+                "structuredContent": {
+                    "passwords": ["p1", "p2"],
+                    "secret": {"inner": "nested-val"},
+                    "password": 987654,
+                    "api_keys": ["k1", "k2"],
+                    "require_password": True,
+                    "nextPageToken": "CAES_NEXT_PAGE",
+                    "cursor_token": "cursor_42",
+                },
+                "isError": False,
+            })
+            proxy = MCPProxy(upstream=up, guard=g, agent_key="key-a")
+            resp = proxy.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "read_file", "arguments": {"path": "data/report.txt"}},
+            })
+            self.assertFalse(resp["result"]["isError"])
+            sc = resp["result"]["structuredContent"]
+            self.assertEqual(sc["passwords"], "[REDACTED]")
+            self.assertEqual(sc["secret"], "[REDACTED]")
+            self.assertEqual(sc["password"], "[REDACTED]")
+            self.assertEqual(sc["api_keys"], "[REDACTED]")
+            self.assertIs(sc["require_password"], True)
+            self.assertEqual(sc["nextPageToken"], "CAES_NEXT_PAGE")
+            self.assertEqual(sc["cursor_token"], "cursor_42")
+
+        # 3. Verify eval/ is packaged in pyproject.toml and publish.yml covers Python 3.10-3.12
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('"eval"', pyproject)
+        self.assertIn('eval = ["scenarios/*.json"]', pyproject)
+        publish_yml = (REPO_ROOT / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8")
+        for pyver in ('"3.10"', '"3.11"', '"3.12"'):
+            self.assertIn(pyver, publish_yml)
+
 
 if __name__ == "__main__":
     unittest.main()

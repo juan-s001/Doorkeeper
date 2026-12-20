@@ -32,7 +32,7 @@ from .guard import Guard
 from .scanner import scan_output
 
 SERVER_NAME = "doorkeeper"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.4.1"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 
 _TOOL_NAME_MAP = {
