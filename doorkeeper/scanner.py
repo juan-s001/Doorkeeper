@@ -55,16 +55,21 @@ _PAGINATION_TOKEN_PREFIX = (
     r"(?:next|prev|previous|page|cursor|continuation|pagination|sync|resume|offset|scroll|batch|stream)"
     r"(?:[_-]?page)?"
 )
+_USAGE_TOKEN_PREFIX = (
+    r"(?:input|output|prompt|completion|total|max|min|used|remaining|cached|"
+    r"cache[_-]?read|cache[_-]?creation|reasoning|thinking|context|billable|estimated|num|count)"
+)
 _SECRET_KEY_NAME = (
     r"(?:[A-Za-z0-9_.-]{0,64}?(?:"
-    r"api[_-]?keys?|passwords?|passwds?|pwd|"
+    r"api[_-]?keys?|passwords?|passwds?|pwd|passphrases?|"
     r"secrets?(?:[_-]?access[_-]?keys?|[_-]?keys?)?|"
-    r"access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|private[_-]?keys?|"
-    r"client[_-]?secrets?|tokens?"
+    r"access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|"
+    r"private[_-]?keys?|ssh[_-]?keys?|signing[_-]?keys?|stripe[_-]?keys?|"
+    r"client[_-]?secrets?|credentials?|cookies?|tokens?"
     r"))"
 )
 _NON_SECRET_TOKEN_KEY_RE = re.compile(
-    rf"^(?:[A-Za-z0-9_.-]{{0,64}}?)?{_PAGINATION_TOKEN_PREFIX}[_-]?tokens?$",
+    rf"^(?:[A-Za-z0-9_.-]{{0,64}}?)?(?:{_PAGINATION_TOKEN_PREFIX}|{_USAGE_TOKEN_PREFIX})[_-]?tokens?$",
     re.IGNORECASE,
 )
 SECRET_KEY_NAME_RE = re.compile(rf"^{_SECRET_KEY_NAME}$", re.IGNORECASE)
@@ -88,7 +93,7 @@ def _redact_json_kv(match: re.Match) -> str:
 
 def _redact_bare_kv(match: re.Match) -> str:
     key = match.group(1)
-    if _NON_SECRET_TOKEN_KEY_RE.match(key):
+    if _NON_SECRET_TOKEN_KEY_RE.match(key) or "[REDACTED" in match.group(0):
         return match.group(0)
     return f"{key}=[REDACTED]"
 
@@ -109,6 +114,9 @@ SECRET_PATTERNS = [
     (re.compile(r"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED_JWT]"),
+    # Opaque HTTP Authorization: Bearer/Basic/Token and Cookie / Set-Cookie headers
+    (re.compile(r"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+"), r"\1[REDACTED]"),
     # JSON-quoted key/value secrets: {"password": "..."}, {"DB_PASSWORD": "..."},
     # {"client_secret": "..."}, {"aws_secret_access_key": "..."}
     (

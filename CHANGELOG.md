@@ -3,6 +3,14 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.2] — 2026-12-21
+
+### Fixed
+
+- Fixed `eval/runner.py` `mcp_resource_read` (`SE-07` / `MP-42`) to resolve `uri_path` against `_workspace_root()` (`Path.cwd()`) instead of `REPO_ROOT` (`site-packages`), so `doorkeeper eval --strict --no-write` passes all 218/218 scenarios from any working directory when installed as a wheel.
+- Exempted LLM token-usage counters (`input_tokens`, `output_tokens`, `total_tokens`, `max_tokens`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens`, etc.) from secret redaction in both `structuredContent` and text output (`max_tokens=4096`), while still redacting real credential values placed inside exempted key names.
+- Added redaction for opaque `Authorization: Bearer/Basic/Token` and `Cookie` / `Set-Cookie` headers, plus `passphrase`, `ssh_key`, `signing_key`, `stripe_key`, `credentials`, and `cookie` key names.
+
 ## [0.4.1] — 2026-12-18
 
 ### Fixed

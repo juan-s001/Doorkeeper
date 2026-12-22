@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doorkeeper"
-version = "0.4.1"
+version = "0.4.2"
 description = "OS-enforced MCP security proxy and Python stdlib-only policy gateway for LLM tool use: per-agent allowlists, schema-driven ToolRules, sliding-window rate limits, MCP poisoning quarantine, Seatbelt/Landlock sandboxing, DNS-pinned HTTPS, secret redaction, and audited approvals."
 readme = "README.md"
 requires-python = ">=3.10"

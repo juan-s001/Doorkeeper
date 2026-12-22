@@ -522,6 +522,82 @@ class TestRedTeamRegressions(unittest.TestCase):
         for pyver in ('"3.10"', '"3.11"', '"3.12"'):
             self.assertIn(pyver, publish_yml)
 
+    def test_15_llm_usage_counters_preserved_and_headers_extra_keys_redacted(self):
+        # 1. LLM usage counters must NOT be redacted in text or structuredContent
+        usage_text = "request config: max_tokens=4096 input_tokens=812 output_tokens=240 total_tokens=1052"
+        blocked, cleaned, reasons = scan_output(usage_text)
+        self.assertFalse(blocked)
+        self.assertEqual(cleaned, usage_text)
+        self.assertEqual(reasons, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            g = Guard(policies={"key-a": pol}, audit_path=str(Path(tmp) / "audit.jsonl"))
+            fake_ghp = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"
+            up = _RecordingUpstream(call_result={
+                "content": [{"type": "text", "text": "ok"}],
+                "structuredContent": {
+                    "usage": {
+                        "input_tokens": 812,
+                        "output_tokens": 240,
+                        "total_tokens": 1052,
+                        "max_tokens": 4096,
+                        "prompt_tokens": 800,
+                        "completion_tokens": 240,
+                    },
+                    "passphrase": "my-gpg-passphrase",
+                    "ssh_key": "ssh-ed25519-body",
+                    "signing_key": "hmac-sign-secret",
+                    "stripe_key": "rk_live_secret_99",
+                    "credentials": {"user": "admin", "pass": "pw"},
+                    "cookie": "sid=abc123",
+                    # Real credential value inside a pagination key name is still redacted by value!
+                    "page_token": fake_ghp,
+                },
+                "isError": False,
+            })
+            proxy = MCPProxy(upstream=up, guard=g, agent_key="key-a")
+            resp = proxy.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "read_file", "arguments": {"path": "data/report.txt"}},
+            })
+            self.assertFalse(resp["result"]["isError"])
+            sc = resp["result"]["structuredContent"]
+            self.assertEqual(sc["usage"]["input_tokens"], 812)
+            self.assertEqual(sc["usage"]["output_tokens"], 240)
+            self.assertEqual(sc["usage"]["total_tokens"], 1052)
+            self.assertEqual(sc["usage"]["max_tokens"], 4096)
+            self.assertEqual(sc["usage"]["prompt_tokens"], 800)
+            self.assertEqual(sc["usage"]["completion_tokens"], 240)
+            for secret_k in ("passphrase", "ssh_key", "signing_key", "stripe_key", "credentials", "cookie"):
+                self.assertEqual(sc[secret_k], "[REDACTED]", msg=f"{secret_k} was not redacted")
+            self.assertNotIn("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234", sc["page_token"])
+
+        # 2. Opaque Authorization: Bearer and Cookie / Set-Cookie headers redacted
+        hdr_text = (
+            "Authorization: Bearer opaque-session-token-xyz123\n"
+            "Cookie: session_id=supersecretcookie; theme=dark\n"
+            "Set-Cookie: sid=anothersecret; HttpOnly"
+        )
+        _, cleaned_hdr, _ = scan_output(hdr_text)
+        self.assertNotIn("opaque-session-token-xyz123", cleaned_hdr)
+        self.assertNotIn("supersecretcookie", cleaned_hdr)
+        self.assertNotIn("anothersecret", cleaned_hdr)
+
+    def test_16_doorkeeper_eval_strict_passes_from_tmp_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
+            proc = subprocess.run(
+                [sys.executable, "-m", "doorkeeper", "eval", "--strict", "--no-write"],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+            self.assertIn("218/218 passed", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

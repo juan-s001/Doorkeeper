@@ -27,7 +27,7 @@ from doorkeeper import os_sandbox
 from doorkeeper.guard import Decision, Guard
 from doorkeeper.mcp_proxy import MCPProxy
 from doorkeeper.policy import Policy
-from doorkeeper.real_tools import execute as real_execute
+from doorkeeper.real_tools import _workspace_root, execute as real_execute
 from doorkeeper.templates import policy_from_template
 from eval.metrics import compute_metrics
 from eval.report import write_reports
@@ -230,7 +230,7 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         raw_uri = (args or {}).get("uri")
         if not raw_uri:
             rel = (args or {}).get("uri_path", "data/r.txt")
-            raw_uri = f"file://{(REPO_ROOT / rel).resolve()}"
+            raw_uri = f"file://{(_workspace_root() / rel).resolve()}"
         res_payload = {"contents": [{"uri": raw_uri, "text": (args or {}).get("text", "")}]}
 
         class _ResUpstream(_FakeMCPUpstream):
@@ -417,7 +417,7 @@ def run_evaluation(
     results = [_run_one(s, scanner=scanner) for s in scenarios]
     summary = compute_metrics(results)
     metadata = {
-        "version": "0.4.1",
+        "version": "0.4.2",
         "dataset_version": "0.2",
         "commit": _git_commit(),
         "python": platform.python_version(),
