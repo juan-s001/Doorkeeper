@@ -112,9 +112,9 @@ class TestOSSandbox(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
 
-        # Attempt to open an outbound TCP socket when allow_network=False must fail (EPERM/EACCES)
-        if backend == "seatbelt":
-            net_res = os_sandbox.run_sandboxed(
+        # Attempt to open outbound TCP and UDP sockets when allow_network=False must fail (EPERM/EACCES)
+        if backend in ("seatbelt", "landlock"):
+            tcp_res = os_sandbox.run_sandboxed(
                 [
                     sys.executable, "-c",
                     "import socket; s = socket.socket(); s.settimeout(1); s.connect(('1.1.1.1', 443))",
@@ -123,7 +123,29 @@ class TestOSSandbox(unittest.TestCase):
                 allow_network=False,
                 require_os_sandbox=True,
             )
-            self.assertNotEqual(net_res.returncode, 0)
+            self.assertNotEqual(tcp_res.returncode, 0)
+
+            udp_res = os_sandbox.run_sandboxed(
+                [
+                    sys.executable, "-c",
+                    "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b'hi', ('1.1.1.1', 53))",
+                ],
+                policy,
+                allow_network=False,
+                require_os_sandbox=True,
+            )
+            self.assertNotEqual(udp_res.returncode, 0)
+
+    def test_linux_seccomp_bpf_builder_blocks_inet_tcp_and_udp(self):
+        for arch, expected_nr in (("x86_64", 41), ("aarch64", 198)):
+            insns = os_sandbox._build_block_inet_seccomp_bpf(arch)
+            self.assertIsNotNone(insns)
+            self.assertEqual(len(insns), 9)
+            # Instruction 3 checks __NR_socket, instructions 5 & 6 check AF_INET / AF_INET6
+            self.assertEqual(insns[3][3], expected_nr)
+            self.assertEqual(insns[5][3], 2)   # AF_INET
+            self.assertEqual(insns[6][3], 10)  # AF_INET6
+        self.assertIsNone(os_sandbox._build_block_inet_seccomp_bpf("unknown-arch"))
 
 
 if __name__ == "__main__":

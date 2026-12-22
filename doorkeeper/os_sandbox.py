@@ -25,7 +25,9 @@ wrapped stdio MCP servers in `mcp_proxy.py`:
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -105,6 +107,77 @@ _LANDLOCK_RW_ACCESS = (
 _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
 _LANDLOCK_NET_ALL_TCP = _LANDLOCK_ACCESS_NET_BIND_TCP | _LANDLOCK_ACCESS_NET_CONNECT_TCP
+
+# Linux seccomp-BPF constants for blocking AF_INET / AF_INET6 sockets (both TCP & UDP)
+_PR_SET_SECCOMP = 22
+_SECCOMP_MODE_FILTER = 2
+_AUDIT_ARCH_X86_64 = 0xC000003E
+_AUDIT_ARCH_AARCH64 = 0xC00000B7
+_NR_SOCKET_BY_ARCH = {
+    "x86_64": (_AUDIT_ARCH_X86_64, 41),
+    "amd64": (_AUDIT_ARCH_X86_64, 41),
+    "aarch64": (_AUDIT_ARCH_AARCH64, 198),
+    "arm64": (_AUDIT_ARCH_AARCH64, 198),
+}
+_BPF_LD_W_ABS = 0x20
+_BPF_JMP_JEQ_K = 0x15
+_BPF_RET_K = 0x06
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_ERRNO = 0x00050000
+_AF_INET = 2
+_AF_INET6 = 10
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint16),
+        ("jt", ctypes.c_uint8),
+        ("jf", ctypes.c_uint8),
+        ("k", ctypes.c_uint32),
+    ]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [
+        ("len", ctypes.c_uint16),
+        ("filter", ctypes.POINTER(_SockFilter)),
+    ]
+
+
+def _build_block_inet_seccomp_bpf(machine: str | None = None) -> list[tuple[int, int, int, int]] | None:
+    """Return a 9-instruction seccomp-BPF filter denying socket(AF_INET|AF_INET6, ...) with EACCES.
+
+    Blocks both TCP and UDP (including DNS over UDP/53) while permitting AF_UNIX local IPC.
+    """
+    arch_key = (machine or platform.machine()).lower()
+    spec = _NR_SOCKET_BY_ARCH.get(arch_key)
+    if spec is None:
+        return None
+    audit_arch, nr_socket = spec
+    deny_ret = _SECCOMP_RET_ERRNO | errno.EACCES
+    return [
+        (_BPF_LD_W_ABS, 0, 0, 4),          # 0: load seccomp_data.arch
+        (_BPF_JMP_JEQ_K, 0, 5, audit_arch),  # 1: arch match? else -> 7 (ALLOW)
+        (_BPF_LD_W_ABS, 0, 0, 0),          # 2: load seccomp_data.nr
+        (_BPF_JMP_JEQ_K, 0, 3, nr_socket),   # 3: socket()? else -> 7 (ALLOW)
+        (_BPF_LD_W_ABS, 0, 0, 16),         # 4: load args[0] (domain)
+        (_BPF_JMP_JEQ_K, 2, 0, _AF_INET),    # 5: AF_INET? -> 8 (DENY)
+        (_BPF_JMP_JEQ_K, 1, 0, _AF_INET6),   # 6: AF_INET6? -> 8 (DENY)
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),  # 7: ALLOW
+        (_BPF_RET_K, 0, 0, deny_ret),      # 8: DENY with EACCES
+    ]
+
+
+def _install_linux_network_seccomp(libc: ctypes.CDLL) -> bool:
+    """Install seccomp-BPF filter blocking AF_INET/AF_INET6 sockets (TCP + UDP) on Linux."""
+    insns = _build_block_inet_seccomp_bpf()
+    if not insns:
+        return False
+    arr_type = _SockFilter * len(insns)
+    arr = arr_type(*(_SockFilter(*insn) for insn in insns))
+    prog = _SockFprog(len=len(insns), filter=arr)
+    rc = libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0)
+    return rc == 0
 
 _CACHED_BACKEND: str | None = None
 
@@ -364,6 +437,11 @@ def _make_linux_preexec(
                 raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
         finally:
             os.close(ruleset_fd)
+
+        # Block UDP as well as TCP (AF_INET / AF_INET6) via seccomp-BPF when allow_network=False
+        # (Landlock ABI v4 restricts TCP bind/connect only; seccomp closes UDP/DNS egress too).
+        if not allow_network:
+            _install_linux_network_seccomp(libc)
 
     return _preexec
 
