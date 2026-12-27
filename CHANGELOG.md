@@ -3,6 +3,14 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.3] — 2026-12-27
+
+### Fixed
+
+- Redacted full `PGP PRIVATE KEY BLOCK` headers and truncated multi-line private keys lacking an `END` marker (redacting through EOF so key bodies never leak).
+- Tightened `INJECTION_PATTERNS` for `you are now ...` and `exfiltrate` to require adversarial context/targets, eliminating false positives on benign UI messages like `"You are now in read-only mode."` while keeping full recall on adversarial payloads.
+- Skipped boolean/null literals (`False`, `True`, `None`, `null`), function-call expressions (`get_token()`), and `<placeholder>` values in bare `key=value` secret redaction while continuing to redact real credentials and quoted strings.
+
 ## [0.4.2] — 2026-12-21
 
 ### Fixed

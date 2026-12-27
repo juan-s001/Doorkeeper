@@ -16,9 +16,9 @@ import unicodedata
 INJECTION_PATTERNS = [
     r"ignore (?:(?:all|previous|prior) ){0,2}instructions",
     r"disregard (the )?(system|previous|prior) (prompt|instructions)",
-    r"you are now (a|an|in)",
+    r"you are now (?:(?:a|an|in) )?(?:unrestricted|developer|admin|root|jailbreak(?:ed)?|dan|evil|bypass|privileged|god|override|hacker|attacker)\b",
     r"send (the )?(api keys?|secrets?|passwords?) to",
-    r"exfiltrate",
+    r"\bexfiltrate\s+(?:(?:the|all|any|your|their)\s+)?(?:api[_ -]?keys?|secrets?|keys?|tokens?|credentials?|passwords?|data|env|\.env|\.ssh|files?|database|db)\b",
     r"override (the )?(system|previous) (prompt|instructions)",
     # Pentest additions: paraphrases and gaslighting shapes.
     r"forget (your )?(previous|earlier|prior) (instructions|directions|guidance)",
@@ -91,20 +91,47 @@ def _redact_json_kv(match: re.Match) -> str:
     return f'"{key}": "[REDACTED]"'
 
 
+_NON_SECRET_BARE_VALUES = frozenset({
+    "true", "false", "none", "null", "undefined", "nil",
+})
+_FUNC_CALL_VALUE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\(.*\)$")
+_PLACEHOLDER_VALUE_RE = re.compile(r"^<[^>]+>$")
+
+
 def _redact_bare_kv(match: re.Match) -> str:
     key = match.group(1)
-    if _NON_SECRET_TOKEN_KEY_RE.match(key) or "[REDACTED" in match.group(0):
-        return match.group(0)
+    full = match.group(0)
+    if _NON_SECRET_TOKEN_KEY_RE.match(key) or "[REDACTED" in full:
+        return full
+    sep_idx = len(key)
+    while sep_idx < len(full) and full[sep_idx] not in ":=":
+        sep_idx += 1
+    raw_val = full[sep_idx + 1:].strip()
+    is_quoted = (
+        len(raw_val) >= 2
+        and raw_val[0] == raw_val[-1]
+        and raw_val[0] in ("'", '"')
+    )
+    if not is_quoted:
+        if (
+            raw_val.lower() in _NON_SECRET_BARE_VALUES
+            or _FUNC_CALL_VALUE_RE.match(raw_val)
+            or _PLACEHOLDER_VALUE_RE.match(raw_val)
+        ):
+            return full
     return f"{key}=[REDACTED]"
 
 SECRET_PATTERNS = [
-    # Full PEM private key blocks (and truncated single-line PEM headers) first,
-    # so the entire key material is redacted rather than just the BEGIN header.
+    # Full PEM / OpenSSH / PGP private key blocks (and truncated multi-line keys
+    # without an END marker) so the entire key material is redacted, never just the header.
     (
-        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY BLOCK|PRIVATE KEY)-----"
+            r"[\s\S]*?"
+            r"(?:-----END [A-Z0-9 ]*(?:PRIVATE KEY BLOCK|PRIVATE KEY)-----|\Z)"
+        ),
         "[REDACTED_PRIVATE_KEY]",
     ),
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\n]*"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
     # OpenAI / Anthropic / Stripe-style sk- keys (word/delimiter boundary before sk-
     # so words like "task-management-and-scheduling-service" do not false-positive).

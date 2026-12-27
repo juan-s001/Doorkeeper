@@ -417,7 +417,7 @@ def run_evaluation(
     results = [_run_one(s, scanner=scanner) for s in scenarios]
     summary = compute_metrics(results)
     metadata = {
-        "version": "0.4.2",
+        "version": "0.4.3",
         "dataset_version": "0.2",
         "commit": _git_commit(),
         "python": platform.python_version(),
