@@ -199,5 +199,62 @@ class TestWave2Hardening(unittest.TestCase):
                 self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "pytest data/test_ok.py::test_x"}).decision, "ALLOW")
 
 
+class TestWave3Hardening(unittest.TestCase):
+    def test_approvals_persist_without_raw_key_and_0600(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            app_path = Path(tmp) / "approvals.json"
+            pol = Policy("ops", "super-secret-agent-key", {"query_db"}, allowed_tables={"findings"})
+            g = Guard(
+                policies={"super-secret-agent-key": pol},
+                audit_path=str(Path(tmp) / "audit.jsonl"),
+                approvals_path=str(app_path),
+            )
+            dec = g.handle("super-secret-agent-key", "query_db", {"query": "DROP TABLE findings"})
+            self.assertEqual(dec.decision, "NEEDS_APPROVAL")
+            self.assertEqual(stat.S_IMODE(app_path.stat().st_mode), 0o600)
+            raw = app_path.read_text()
+            self.assertNotIn("super-secret-agent-key", raw)
+            parsed = json.loads(raw)
+            self.assertIn("agent_key_hash", parsed[dec.approval_id])
+
+    def test_server_requires_host_header_and_rejects_chunked(self):
+        import io
+        from unittest import mock
+        from doorkeeper import server as dk_server
+
+        def _send(raw_req: str):
+            class _Sock:
+                def __init__(self, data: bytes):
+                    self._r = io.BytesIO(data)
+                    self._w = io.BytesIO()
+                def makefile(self, mode, *a, **kw):
+                    return self._r if "r" in mode else self._w
+                def sendall(self, data):
+                    self._w.write(data)
+                def settimeout(self, t):
+                    pass
+                def close(self):
+                    pass
+            s = _Sock(raw_req.encode())
+            dk_server.Handler(s, ("127.0.0.1", 0), None)
+            resp = s._w.getvalue().decode("utf-8", errors="replace")
+            return int(resp.split("\r\n", 1)[0].split()[1]), resp
+
+        with mock.patch.object(dk_server, "ADMIN_KEY", "adm"), mock.patch.object(dk_server, "HOST", "127.0.0.1"):
+            # Missing Host header (HTTP/1.0 bypass) is rejected on /admin/policies
+            st_no_host, _ = _send("GET /admin/policies HTTP/1.0\r\nX-Admin-Key: adm\r\n\r\n")
+            self.assertEqual(st_no_host, 403)
+            # GET /admin/policies works without Content-Type: application/json
+            st_ok, body_ok = _send("GET /admin/policies HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Admin-Key: adm\r\n\r\n")
+            self.assertEqual(st_ok, 200)
+            self.assertNotIn("key-research-123", body_ok)
+            # Transfer-Encoding: chunked is rejected with 501
+            st_chunked, _ = _send(
+                "POST /tool HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            )
+            self.assertEqual(st_chunked, 501)
+
+
 if __name__ == "__main__":
     unittest.main()

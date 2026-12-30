@@ -37,7 +37,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .audit import make_audit_sink
-from .guard import Guard
+from .guard import Guard, RateLimiter
 from .policy import Policy
 from .templates import PROTECTED_RULES, list_templates, policy_from_template
 
@@ -45,6 +45,9 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8080"))
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
 MAX_BODY_SIZE = 1_000_000  # 1 MB: the old code read any Content-Length uncapped
+REQUEST_TIMEOUT_SECONDS = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "10"))
+IP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("IP_RATE_LIMIT_PER_MINUTE", "120"))
+_IP_LIMITER = RateLimiter()
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 POLICIES_PATH = os.environ.get("POLICIES_PATH", "")
 
@@ -77,6 +80,11 @@ ADMIN_UI_CSP = (
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        if hasattr(self.request, "settimeout"):
+            self.request.settimeout(REQUEST_TIMEOUT_SECONDS)
+        super().setup()
+
     def end_headers(self):
         csp = getattr(self, "_csp_override", DEFAULT_CSP)
         self._csp_override = DEFAULT_CSP
@@ -97,11 +105,12 @@ class Handler(BaseHTTPRequestHandler):
         """Reject DNS-rebinding Host headers and cross-site Origin/Sec-Fetch-Site requests."""
         allowed_hosts = {HOST.lower(), "127.0.0.1", "localhost", "::1", "[::1]"}
         raw_host = (self.headers.get("Host") or "").strip()
-        if raw_host:
-            parsed_host = urlparse(f"http://{raw_host}")
-            hname = (parsed_host.hostname or "").lower()
-            if hname not in allowed_hosts:
-                return False
+        if not raw_host:
+            return False
+        parsed_host = urlparse(f"http://{raw_host}")
+        hname = (parsed_host.hostname or "").lower()
+        if hname not in allowed_hosts:
+            return False
 
         fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if fetch_site == "cross-site":
@@ -139,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
         The old code did int(Content-Length) outside any try, so a
         non-numeric header raised, and it read any size uncapped.
         """
+        te = (self.headers.get("Transfer-Encoding") or "").strip().lower()
+        if te:
+            self._send_json(501, {"error": "transfer_encoding_not_supported"})
+            return None
         try:
             length = int(self.headers.get("Content-Length", 0))
         except (TypeError, ValueError):
@@ -175,11 +188,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if parsed.path == "/admin/policies":
-            if not self._admin_ok(require_json_ct=True):
+            if not self._admin_ok():
                 self.send_response(403)
                 self.end_headers()
                 return
-            self._send_json(200, GUARD.list_policies())
+            self._send_json(200, GUARD.list_policies(redact_keys=True))
             return
         if parsed.path == "/admin/stats":
             if not self._admin_ok():
@@ -205,8 +218,10 @@ class Handler(BaseHTTPRequestHandler):
             # Strip agent_key: the UI needs agent, tool, args, and
             # expiry, not the key itself, and an approval listing
             # should not become another place keys leak from.
-            cleaned = [{k: v for k, v in a.items() if k != "agent_key"}
-                       for a in GUARD.list_approvals()]
+            cleaned = [
+                {k: v for k, v in a.items() if k not in ("agent_key", "agent_key_hash")}
+                for a in GUARD.list_approvals()
+            ]
             self._send_json(200, cleaned)
             return
         self.send_response(404)
@@ -272,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(e)})
                 return
             GUARD.upsert_policy(policy)
-            self._send_json(200, policy.to_dict())
+            self._send_json(200, policy.to_dict(redact_key_value=True))
             return
         if parsed.path == "/admin/policies":
             if not self._admin_ok(require_json_ct=True):
@@ -289,11 +304,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(e)})
                 return
             GUARD.upsert_policy(policy)
-            self._send_json(200, policy.to_dict())
+            self._send_json(200, policy.to_dict(redact_key_value=True))
             return
         if self.path != "/tool":
             self.send_response(404)
             self.end_headers()
+            return
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        if not _IP_LIMITER.allow(client_ip, IP_RATE_LIMIT_PER_MINUTE):
+            self._send_json(429, {"decision": "BLOCK", "reason": "rate_limit_exceeded",
+                                  "output": "", "approval_id": ""})
             return
         raw = self._read_body()
         if raw is None:
