@@ -1,11 +1,50 @@
+import hashlib
+import hmac
 import json
 import os
 import posixpath
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
+
+_KEY_HASH_PREFIX = "sha256$"
+
+
+def hash_agent_key(raw_key: str, *, salt: str | None = None) -> str:
+    """Hash an agent API key using salted SHA-256."""
+    if not isinstance(raw_key, str) or not raw_key:
+        raise ValueError("agent key must be a non-empty string")
+    if raw_key.startswith(_KEY_HASH_PREFIX):
+        return raw_key
+    use_salt = salt if salt is not None else secrets.token_hex(16)
+    digest = hashlib.sha256(f"{use_salt}:{raw_key}".encode("utf-8")).hexdigest()
+    return f"{_KEY_HASH_PREFIX}{use_salt}${digest}"
+
+
+def verify_agent_key(raw_key: str, stored: str) -> bool:
+    """Constant-time verification of a raw agent key against plaintext or salted hash."""
+    if not isinstance(raw_key, str) or not isinstance(stored, str) or not stored:
+        return False
+    if stored.startswith(_KEY_HASH_PREFIX):
+        parts = stored.split("$", 2)
+        if len(parts) != 3:
+            return False
+        _, salt, expected = parts
+        candidate = hashlib.sha256(f"{salt}:{raw_key}".encode("utf-8")).hexdigest()
+        return hmac.compare_digest(candidate, expected)
+    return hmac.compare_digest(raw_key, stored)
+
+
+def redact_key(value: str) -> str:
+    """Return a non-reversible masked representation of an agent key or hash."""
+    if not value:
+        return ""
+    if value.startswith(_KEY_HASH_PREFIX):
+        return value[:16] + "..."
+    return f"{value[:4]}...{value[-2:]}" if len(value) > 8 else "[REDACTED]"
 
 KNOWN_TOOLS = {"read_file", "query_db", "call_api", "run_command"}
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$")
@@ -199,11 +238,10 @@ class Policy:
     tool_rules: dict = field(default_factory=dict)
     allowed_commands: set = field(default_factory=set)
 
-    def to_dict(self):
+    def to_dict(self, *, redact_key_value: bool = False, hash_key_value: bool = False):
         """JSON form used by the management app and policies.json."""
         data = {
             "agent_id": self.agent_id,
-            "key": self.key,
             "allowed_tools": sorted(self.allowed_tools),
             "rate_limit_per_minute": self.rate_limit_per_minute,
             "requires_approval_for_high_risk": self.requires_approval_for_high_risk,
@@ -213,6 +251,12 @@ class Policy:
             "tenant_id": self.tenant_id,
             "expires_at": self.expires_at,
         }
+        if hash_key_value:
+            data["key_hash"] = hash_agent_key(self.key)
+        elif redact_key_value:
+            data["key"] = redact_key(self.key)
+        else:
+            data["key"] = self.key
         if self.tool_rules:
             data["tool_rules"] = self.tool_rules
         if self.allowed_commands:
@@ -221,7 +265,10 @@ class Policy:
 
     @classmethod
     def from_dict(cls, d: dict):
-        if not isinstance(d, dict) or not d.get("key") or not d.get("agent_id"):
+        if not isinstance(d, dict) or not d.get("agent_id"):
+            raise ValueError("policy needs at least 'key' and 'agent_id'")
+        raw_key = d.get("key") or d.get("key_hash")
+        if not raw_key or not isinstance(raw_key, str):
             raise ValueError("policy needs at least 'key' and 'agent_id'")
         # Pentest fix: validate every field entering from JSON so admin API
         # input cannot disable rate limits or escape the sandbox.
@@ -274,7 +321,7 @@ class Policy:
             allowed_commands.add(c)
         return cls(
             agent_id=str(d["agent_id"]),
-            key=str(d["key"]),
+            key=str(raw_key),
             allowed_tools=allowed_tools,
             rate_limit_per_minute=rate,
             requires_approval_for_high_risk=bool(d.get("requires_approval_for_high_risk", True)),
@@ -322,6 +369,6 @@ def load_policies(path):
 
 
 def save_policies(policies, path):
-    """Save {key: Policy} atomically with 0600 permissions."""
-    data = {"policies": [p.to_dict() for p in policies.values()]}
+    """Save {key: Policy} atomically with 0600 permissions and hashed agent keys."""
+    data = {"policies": [p.to_dict(hash_key_value=True) for p in policies.values()]}
     _atomic_write_private(path, json.dumps(data, indent=2, sort_keys=True) + "\n")

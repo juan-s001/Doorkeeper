@@ -38,8 +38,20 @@ class TestManage(unittest.TestCase):
         path = tempfile.mktemp(suffix=".json")
         policies = {"k1": Policy("a1", "k1", {"read_file"}, 10, True, {"h.example"})}
         save_policies(policies, path)
+        raw_text = Path(path).read_text()
+        self.assertNotIn('"key": "k1"', raw_text)
+        self.assertIn("key_hash", raw_text)
         loaded = load_policies(path)
-        self.assertEqual(loaded["k1"].to_dict(), policies["k1"].to_dict())
+        self.assertEqual(len(loaded), 1)
+        loaded_pol = next(iter(loaded.values()))
+        self.assertEqual(loaded_pol.agent_id, "a1")
+        self.assertEqual(loaded_pol.allowed_tools, {"read_file"})
+        self.assertEqual(loaded_pol.allowed_hosts, {"h.example"})
+        # Guard authenticates raw key against hashed policy transparently.
+        g = Guard(policies=loaded, audit_path=tempfile.mktemp(suffix=".jsonl"))
+        self.assertEqual(
+            g.handle("k1", "read_file", {"path": "data/report.txt"}).decision, "ALLOW"
+        )
 
     def test_upsert_and_remove(self):
         g = Guard(audit_path=tempfile.mktemp(suffix=".jsonl"))

@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlparse
 
 from .audit import AuditLog
 from .classifier import scan_output_classified
-from .policy import DEFAULT_POLICIES
+from .policy import DEFAULT_POLICIES, hash_agent_key, verify_agent_key
 from .scanner import scan_output
 from . import tools
 
@@ -465,18 +465,38 @@ class Guard:
             # to refuse every tool call; the approval simply does not exist.
             self.pending_approvals = {}
 
+    def _lookup_policy(self, agent_key: str):
+        """Constant-time policy lookup supporting both plaintext and salted-hash keys."""
+        if not isinstance(agent_key, str) or not agent_key:
+            return None
+        matched = None
+        for stored_key, pol in self.policies.items():
+            if verify_agent_key(agent_key, stored_key) or verify_agent_key(agent_key, pol.key):
+                matched = pol
+        return matched
+
     def _save_approvals(self):
         if not self.approvals_path:
             return
         try:
-            tmp = self.approvals_path + ".tmp"
-            with open(tmp, "w") as f:
+            target = Path(self.approvals_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.pending_approvals, f, sort_keys=True)
-            os.replace(tmp, self.approvals_path)
-        except (OSError, TypeError, ValueError):
-            # Persistence is best-effort for non-JSON args: the
-            # in-memory approval still works for this process.
-            pass
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(str(tmp), str(target))
+            try:
+                os.chmod(str(target), 0o600)
+            except OSError:
+                pass
+        except (OSError, TypeError, ValueError) as exc:
+            # Persistence is best-effort for non-JSON args, but surface/audit the error.
+            import sys
+            print(f"[doorkeeper] warning: failed to persist approvals: {exc}", file=sys.stderr)
+            self._audit(None, "approvals", Decision("BLOCK", f"approval_persistence_error:{type(exc).__name__}"))
 
     # --- Approvals ---------------------------------------------------
     def _create_approval(self, policy, tool_name, args, reason="destructive_sql_requires_approval",
@@ -489,7 +509,7 @@ class Guard:
         now = time.time()
         self.pending_approvals[approval_id] = {
             "approval_id": approval_id,
-            "agent_key": policy.key,
+            "agent_key_hash": hash_agent_key(policy.key),
             "agent": policy.agent_id,
             "tenant": policy.tenant_id,
             "tool": tool_name,
@@ -524,7 +544,23 @@ class Guard:
         pending = self.pending_approvals.get(approval_id)
         if pending is None or pending.get("status", "pending") != "pending":
             return Decision("BLOCK", "approval_not_found")
-        policy = self.policies.get(pending["agent_key"])
+        policy = None
+        if pending.get("agent_key"):
+            policy = self._lookup_policy(pending["agent_key"])
+        elif pending.get("agent"):
+            import hmac as _hmac
+            expected_hash = pending.get("agent_key_hash", "")
+            for pol in self.policies.values():
+                if pol.agent_id == pending["agent"] and pol.tenant_id == pending.get("tenant", "default"):
+                    if not expected_hash:
+                        policy = pol
+                        break
+                    if (
+                        pol.key.startswith("sha256$")
+                        or verify_agent_key(pol.key, expected_hash)
+                    ):
+                        policy = pol
+                        break
         if policy is None:
             self.pending_approvals.pop(approval_id, None)
             self._save_approvals()
@@ -564,7 +600,7 @@ class Guard:
         with self._lock:
             self._load_approvals()
             now = time.time()
-            policy = self.policies.get(agent_key)
+            policy = self._lookup_policy(agent_key)
             if policy is None or tool_name not in policy.allowed_tools:
                 return None
             for aid, item in list(self.pending_approvals.items()):
@@ -574,8 +610,19 @@ class Guard:
                     self.pending_approvals.pop(aid, None)
                     self._save_approvals()
                     continue
+                key_ok = False
+                if item.get("agent_key"):
+                    key_ok = verify_agent_key(agent_key, item["agent_key"])
+                elif item.get("agent_key_hash"):
+                    import hmac as _hmac
+                    expected_hash = item["agent_key_hash"]
+                    key_ok = (
+                        (policy.key.startswith("sha256$") and _hmac.compare_digest(policy.key, expected_hash))
+                        or verify_agent_key(policy.key, expected_hash)
+                        or verify_agent_key(agent_key, expected_hash)
+                    )
                 if (
-                    item.get("agent_key") == agent_key
+                    key_ok
                     and item.get("tool") == tool_name
                     and item.get("args") == dict(args)
                 ):
@@ -594,7 +641,9 @@ class Guard:
         self._save_approvals()
         if pending is None:
             return Decision("BLOCK", "approval_not_found")
-        policy = self.policies.get(pending["agent_key"])
+        policy = self._lookup_policy(pending.get("agent_key", "")) if pending.get("agent_key") else None
+        if policy is None and pending.get("agent"):
+            policy = next((p for p in self.policies.values() if p.agent_id == pending["agent"]), None)
         d = Decision("BLOCK", "approval_rejected")
         self._audit(policy, pending["tool"], d)
         return d
@@ -630,9 +679,9 @@ class Guard:
         return self._scan_and_decide(policy, tool_name, raw, audit_reason_prefix=audit_reason_prefix)
 
     # --- Management: edit / configure / update policies -------------
-    def list_policies(self):
+    def list_policies(self, *, redact_keys: bool = False):
         with self._lock:
-            return [p.to_dict() for p in self.policies.values()]
+            return [p.to_dict(redact_key_value=redact_keys) for p in self.policies.values()]
 
     def upsert_policy(self, policy):
         with self._lock:
@@ -711,7 +760,7 @@ class Guard:
                 if audit:
                     self._audit(None, tool_name if isinstance(tool_name, str) else "malformed", d)
                 return d
-            policy = self.policies.get(agent_key)
+            policy = self._lookup_policy(agent_key)
             if policy is None:
                 d = Decision("BLOCK", "unknown_agent_key")
                 if audit:
@@ -743,8 +792,8 @@ class Guard:
         # 0b. NUL bytes in any string argument are never legitimate.
         if _contains_nul(args):
             return None, self._decide("BLOCK", "malformed_args", tool_name, None)
-        # 1. Authenticate. Fail closed.
-        policy = self.policies.get(agent_key)
+        # 1. Authenticate. Fail closed (constant-time lookup).
+        policy = self._lookup_policy(agent_key)
         if policy is None:
             return None, self._decide("BLOCK", "unknown_agent_key", tool_name, policy)
         # 1b. Expiring keys: a key past its expires_at is dead.
