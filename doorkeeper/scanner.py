@@ -223,7 +223,7 @@ def _is_injection(text: str) -> str | None:
             decoded = base64.b64decode(token, validate=False).decode("utf-8", errors="ignore")
         except Exception:
             continue
-        if not decoded.isprintable():
+        if not all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
             continue
         for pat in INJECTION_PATTERNS:
             if re.search(pat, decoded, re.IGNORECASE):

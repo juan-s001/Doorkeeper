@@ -93,12 +93,14 @@ def _canonical_sandbox_path(path: str, sandbox_root: str):
         return None
     if not (normalised == root or normalised.startswith(root + "/")):
         return None
-    # Symlink check, only when the path exists on disk (mock files do
-    # not, so this is a no-op for the V1 mock tools, but it closes the
-    # escape for a real executor).
+    # Symlink check relative to workspace root, only when the path exists on
+    # disk (mock files do not, so this is a no-op for the V1 mock tools, but
+    # it closes the escape for a real executor when DOORKEEPER_ROOT != CWD).
     try:
-        candidate = Path(normalised).resolve()
-        root_resolved = Path(root).resolve()
+        from .real_tools import _workspace_root
+        ws = _workspace_root()
+        candidate = (ws / normalised).resolve()
+        root_resolved = (ws / root).resolve()
         if candidate.exists() and not candidate.is_relative_to(root_resolved):
             return None
     except Exception:

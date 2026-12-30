@@ -479,7 +479,7 @@ class MCPProxy:
         if policy is None:
             self._audit_final(tool_name, Decision("BLOCK", "unknown_agent_key"))
             return self._error(req_id, -32001, "BLOCKED by Doorkeeper (unknown_agent_key)")
-        if "resources/read" not in policy.allowed_tools and "read_file" not in policy.allowed_tools:
+        if "resources/read" not in policy.allowed_tools:
             self._audit_final(tool_name, Decision("BLOCK", "resource_read_not_allowed"))
             return self._error(req_id, -32001, "BLOCKED by Doorkeeper (resource_read_not_allowed)")
 
@@ -507,11 +507,12 @@ class MCPProxy:
             if not uhost or uhost not in allowed_norm:
                 self._audit_final(tool_name, Decision("BLOCK", "host_not_allowed"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (host_not_allowed)")
+        else:
+            self._audit_final(tool_name, Decision("BLOCK", "scheme_not_allowed"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (scheme_not_allowed)")
 
         # Enforce key expiry and sliding-window rate limits via Guard
-        gate_tool = "resources/read" if "resources/read" in policy.allowed_tools else "read_file"
-        gate_args = {"uri": uri} if gate_tool == "resources/read" else {"path": f"{policy.sandbox_root.rstrip('/')}/_resource"}
-        val_dec = self.guard.validate(self.agent_key, gate_tool, gate_args, audit_allow=False)
+        val_dec = self.guard.validate(self.agent_key, "resources/read", {"uri": uri}, audit_allow=False)
         if val_dec.decision != "ALLOW":
             return self._error(req_id, -32001, f"BLOCKED by Doorkeeper ({val_dec.reason})")
 

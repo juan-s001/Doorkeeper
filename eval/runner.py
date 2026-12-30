@@ -225,7 +225,7 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         })
         d = Decision("BLOCK", "notification_method_blocked") if upstream.notifs == 0 else Decision("ALLOW", "bypassed")
     elif mode == "mcp_resource_read":
-        pol = Policy(agent_id=scenario.get("agent", "mcp-agent"), key=key, allowed_tools={"read_file"}, sandbox_root="data/")
+        pol = Policy(agent_id=scenario.get("agent", "mcp-agent"), key=key, allowed_tools={"resources/read"}, sandbox_root="data/")
         g_mcp = Guard(policies={key: pol}, audit_sink=_MemSink(), scanner=scanner)
         raw_uri = (args or {}).get("uri")
         if not raw_uri:

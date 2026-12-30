@@ -1,8 +1,11 @@
 import json
+import os
+import posixpath
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 KNOWN_TOOLS = {"read_file", "query_db", "call_api", "run_command"}
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$")
@@ -58,7 +61,7 @@ def _validate_tool_rules(raw_rules) -> dict:
         raise ValueError("tool_rules must be an object mapping tool names to rule specs")
     cleaned = {}
     for tool_name, spec in raw_rules.items():
-        if not isinstance(tool_name, str) or not _TOOL_NAME_RE.match(tool_name):
+        if not isinstance(tool_name, str) or (tool_name != "resources/read" and not _TOOL_NAME_RE.match(tool_name)):
             raise ValueError(f"invalid tool name in tool_rules: {tool_name!r}")
         if isinstance(spec, ToolRule):
             spec = spec.to_dict()
@@ -120,6 +123,57 @@ def _validate_tool_rules(raw_rules) -> dict:
     return cleaned
 
 
+def _validate_sandbox_root(raw_root) -> str:
+    """Normalise and strictly validate sandbox_root against traversal and symlink escapes."""
+    if not isinstance(raw_root, str) or not raw_root or "\x00" in raw_root:
+        raise ValueError("sandbox_root must be a relative path inside the project, no '..'")
+    decoded = raw_root
+    for _ in range(3):
+        new = unquote(decoded)
+        if new == decoded:
+            break
+        decoded = new
+    if "\x00" in decoded:
+        raise ValueError("sandbox_root must be a relative path inside the project, no '..'")
+    cleaned = decoded.replace("\\", "/")
+    if cleaned.startswith("/") or ".." in cleaned.split("/"):
+        raise ValueError("sandbox_root must be a relative path inside the project, no '..'")
+    normalised = posixpath.normpath(cleaned)
+    if normalised.startswith("/") or normalised == ".." or normalised.startswith("../"):
+        raise ValueError("sandbox_root must be a relative path inside the project, no '..'")
+    # Reject symlinks escaping workspace root if the path exists on disk.
+    from .real_tools import _workspace_root
+    ws = _workspace_root()
+    candidate = (ws / normalised).resolve()
+    if not candidate.is_relative_to(ws):
+        raise ValueError("sandbox_root must stay inside the workspace root")
+    return normalised if normalised.endswith("/") else f"{normalised}/"
+
+
+def _atomic_write_private(path: Path | str, content: str) -> None:
+    """Atomically write a file with restrictive 0600 permissions."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp), str(target))
+        try:
+            os.chmod(str(target), 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 @dataclass
 class Policy:
     agent_id: str
@@ -171,7 +225,7 @@ class Policy:
         raw_tools = d.get("allowed_tools") or []
         allowed_tools = set()
         for t in raw_tools:
-            if not isinstance(t, str) or not _TOOL_NAME_RE.match(t):
+            if not isinstance(t, str) or (t != "resources/read" and not _TOOL_NAME_RE.match(t)):
                 raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
             allowed_tools.add(t)
         raw_tool_rules = d.get("tool_rules")
@@ -184,9 +238,7 @@ class Policy:
             raise ValueError("rate_limit_per_minute must be an integer")
         if not 1 <= rate <= 1000:
             raise ValueError("rate_limit_per_minute must be between 1 and 1000")
-        sandbox_root = str(d.get("sandbox_root", "data/"))
-        if not sandbox_root or sandbox_root.startswith("/") or ".." in sandbox_root.split("/"):
-            raise ValueError("sandbox_root must be a relative path inside the project, no '..'")
+        sandbox_root = _validate_sandbox_root(d.get("sandbox_root", "data/"))
         allowed_hosts = set(d.get("allowed_hosts") or [])
         for h in allowed_hosts:
             if not _HOST_RE.match(str(h)):
@@ -258,6 +310,6 @@ def load_policies(path):
 
 
 def save_policies(policies, path):
-    """Save {key: Policy} to a JSON file the management app can reload."""
+    """Save {key: Policy} atomically with 0600 permissions."""
     data = {"policies": [p.to_dict() for p in policies.values()]}
-    Path(path).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    _atomic_write_private(path, json.dumps(data, indent=2, sort_keys=True) + "\n")

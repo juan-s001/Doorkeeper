@@ -152,7 +152,7 @@ class TestRedTeamRegressions(unittest.TestCase):
             valid_note_uri = f"file://{tmp_path / 'data' / 'note.txt'}"
             valid_sec_uri = f"file://{tmp_path / 'data' / 'sec.txt'}"
 
-            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
             g = Guard(policies={"key-a": pol}, audit_path=str(tmp_path / "audit.jsonl"))
 
             old_cwd = os.getcwd()
@@ -199,7 +199,7 @@ class TestRedTeamRegressions(unittest.TestCase):
 
     def test_12_mcp_resource_block_prompts_get_and_upstream_errors_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
-            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
             g = Guard(policies={"key-a": pol}, audit_path=str(Path(tmp) / "audit.jsonl"))
 
             # 1. {"password": "..."} inside a tools/call MCP resource block is redacted in place
@@ -378,7 +378,7 @@ class TestRedTeamRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             policy_path = tmp_path / "policies.json"
-            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
             save_policies({pol.key: pol}, policy_path)
             reqs = [
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
@@ -418,7 +418,7 @@ class TestRedTeamRegressions(unittest.TestCase):
         import time
 
         with tempfile.TemporaryDirectory() as tmp:
-            pol = Policy("a", "key-a", {"read_file"}, sandbox_root="data/")
+            pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
             g = Guard(policies={"key-a": pol}, audit_path=str(Path(tmp) / "audit.jsonl"))
 
             # 1. {"password": "..."} and {"client_secret": "..."} in structuredContent redacted by key name
