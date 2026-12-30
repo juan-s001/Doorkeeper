@@ -780,91 +780,83 @@ class Guard:
         with self._lock:
             return self._handle_locked(agent_key, tool_name, args)
 
+    def _check_approval_gate(self, policy, tool_name: str, args: dict, *, external_approval: bool):
+        """Return a NEEDS_APPROVAL or BLOCK Decision if the call requires gating, else None."""
+        def _gate(approval_reason: str, block_reason: str):
+            if policy.requires_approval_for_high_risk:
+                return self._create_approval(
+                    policy, tool_name, args, reason=approval_reason, external=external_approval
+                )
+            return self._decide("BLOCK", block_reason, tool_name, policy)
+
+        if tool_name == "query_db":
+            query = args.get("query", "")
+            if DESTRUCTIVE_SQL.search(query) or not _is_single_read_only_query(query):
+                return _gate("destructive_sql_requires_approval", "destructive_sql_blocked")
+
+        rule_spec = policy.tool_rules.get(tool_name)
+        if not isinstance(rule_spec, dict):
+            return None
+
+        for sql_key in rule_spec.get("sql_args") or ():
+            sql_val = args.get(sql_key)
+            if isinstance(sql_val, str) and (DESTRUCTIVE_SQL.search(sql_val) or not _is_single_read_only_query(sql_val)):
+                return _gate("destructive_sql_requires_approval", "destructive_sql_blocked")
+
+        if self._approval_pattern_matches(rule_spec.get("approval_patterns"), args):
+            return _gate("arg_pattern_requires_approval", "high_risk_arg_blocked")
+
+        if rule_spec.get("requires_approval"):
+            return _gate("tool_requires_approval", "high_risk_tool_blocked")
+        return None
+
+    @staticmethod
+    def _approval_pattern_matches(ap, args: dict) -> bool:
+        if isinstance(ap, list):
+            return any(
+                isinstance(val, str) and any(re.search(pat, val) for pat in ap)
+                for val in args.values()
+            )
+        if isinstance(ap, dict):
+            return any(
+                arg_key in args and isinstance(args[arg_key], str) and re.search(pat, args[arg_key])
+                for arg_key, pat in ap.items()
+            )
+        return False
+
     def _validate_locked(self, agent_key: str, tool_name: str, args: dict, *,
                          external_approval: bool = False, skip_approval_gate: bool = False):
         """Run pre-execution checks; return ``(policy, None)`` or ``(None, Decision)``."""
-        # 0. Malformed input must be a BLOCK, never a crash.
-        if not isinstance(agent_key, str) or not isinstance(tool_name, str) \
-                or not isinstance(args, dict):
+        if not isinstance(agent_key, str) or not isinstance(tool_name, str) or not isinstance(args, dict):
             d = Decision("BLOCK", "malformed_request")
             self._audit(None, tool_name if isinstance(tool_name, str) else "malformed", d)
             return None, d
-        # 0b. NUL bytes in any string argument are never legitimate.
         if _contains_nul(args):
             return None, self._decide("BLOCK", "malformed_args", tool_name, None)
-        # 1. Authenticate. Fail closed (constant-time lookup).
+
         policy = self._lookup_policy(agent_key)
         if policy is None:
             return None, self._decide("BLOCK", "unknown_agent_key", tool_name, policy)
-        # 1b. Expiring keys: a key past its expires_at is dead.
         if policy.expires_at is not None and time.time() > policy.expires_at:
             return None, self._decide("BLOCK", "key_expired", tool_name, policy)
-        # 2. Rate limit, per agent + tool AND per agent in total.
+
         if not self.limiter.allow(f"{policy.agent_id}:{tool_name}", policy.rate_limit_per_minute):
             return None, self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
         if not self.agent_limiter.allow(policy.agent_id, policy.rate_limit_per_minute):
             return None, self._decide("BLOCK", "rate_limit_exceeded", tool_name, policy)
-        # 3. Allowlist.
+
         if tool_name not in policy.allowed_tools:
             return None, self._decide("BLOCK", "tool_not_allowed", tool_name, policy)
-        # 4. Argument validation.
+
         arg_error = self._validate_args(policy, tool_name, args)
         if arg_error:
             return None, self._decide("BLOCK", arg_error, tool_name, policy)
-        # 4b. High-risk / non-read-only SQL or custom approval-gated tools never auto-execute.
+
         if skip_approval_gate:
             return policy, None
-        if tool_name == "query_db":
-            query = args.get("query", "")
-            if DESTRUCTIVE_SQL.search(query) or not _is_single_read_only_query(query):
-                if policy.requires_approval_for_high_risk:
-                    return None, self._create_approval(
-                        policy, tool_name, args, external=external_approval
-                    )
-                return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
-        rule_spec = policy.tool_rules.get(tool_name)
-        if isinstance(rule_spec, dict):
-            # Schema-driven SQL args on third-party MCP tools
-            for sql_key in rule_spec.get("sql_args") or ():
-                if sql_key in args and isinstance(args[sql_key], str):
-                    sql_val = args[sql_key]
-                    if DESTRUCTIVE_SQL.search(sql_val) or not _is_single_read_only_query(sql_val):
-                        if policy.requires_approval_for_high_risk:
-                            return None, self._create_approval(
-                                policy, tool_name, args,
-                                reason="destructive_sql_requires_approval",
-                                external=external_approval,
-                            )
-                        return None, self._decide("BLOCK", "destructive_sql_blocked", tool_name, policy)
-            # Argument-level approval patterns (list of regexes or {arg_key: regex})
-            ap = rule_spec.get("approval_patterns")
-            ap_matched = False
-            if isinstance(ap, list):
-                for val in args.values():
-                    if isinstance(val, str) and any(re.search(pat, val) for pat in ap):
-                        ap_matched = True
-                        break
-            elif isinstance(ap, dict):
-                for arg_key, pat in ap.items():
-                    if arg_key in args and isinstance(args[arg_key], str) and re.search(pat, args[arg_key]):
-                        ap_matched = True
-                        break
-            if ap_matched:
-                if policy.requires_approval_for_high_risk:
-                    return None, self._create_approval(
-                        policy, tool_name, args,
-                        reason="arg_pattern_requires_approval",
-                        external=external_approval,
-                    )
-                return None, self._decide("BLOCK", "high_risk_arg_blocked", tool_name, policy)
-            if rule_spec.get("requires_approval"):
-                if policy.requires_approval_for_high_risk:
-                    return None, self._create_approval(
-                        policy, tool_name, args,
-                        reason="tool_requires_approval",
-                        external=external_approval,
-                    )
-                return None, self._decide("BLOCK", "high_risk_tool_blocked", tool_name, policy)
+        gated = self._check_approval_gate(policy, tool_name, args, external_approval=external_approval)
+        if gated is not None:
+            return None, gated
         return policy, None
 
     def _handle_locked(self, agent_key: str, tool_name: str, args: dict) -> Decision:
@@ -875,117 +867,136 @@ class Guard:
         # then scan output BEFORE it returns to the agent.
         return self._execute_and_scan(policy, tool_name, args)
 
-    def _validate_args(self, policy, tool_name, args):
-        def _as_str(value):
-            return value if isinstance(value, str) else None
+    @staticmethod
+    def _validate_read_file_args(policy, args: dict) -> str | None:
+        path = args.get("path", "")
+        if not isinstance(path, str):
+            return "malformed_args"
+        if _canonical_sandbox_path(path, policy.sandbox_root) is None:
+            return "path_traversal"
+        return None
 
-        if tool_name == "read_file":
-            path = _as_str(args.get("path", ""))
-            if path is None:
-                return "malformed_args"
-            if _canonical_sandbox_path(path, policy.sandbox_root) is None:
+    @staticmethod
+    def _validate_run_command_args(policy, args: dict) -> str | None:
+        cmd = args.get("command", "")
+        if not isinstance(cmd, str):
+            return "malformed_args"
+        if SHELL_META.search(cmd):
+            return "dangerous_command"
+        try:
+            parts = shlex.split(cmd)
+        except ValueError:
+            return "dangerous_command"
+        return _validate_command_args(parts, policy)
+
+    @staticmethod
+    def _validate_call_api_args(policy, args: dict) -> str | None:
+        host = args.get("host", "")
+        if not isinstance(host, str):
+            return "host_not_allowed"
+        host_norm = host.strip().lower().rstrip(".")
+        allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
+        if host_norm not in allowed_norm:
+            return "host_not_allowed"
+        endpoint = args.get("endpoint", "status")
+        if not isinstance(endpoint, str) or ".." in endpoint or not ENDPOINT_RE.match(endpoint):
+            return "endpoint_not_allowed"
+        return None
+
+    @staticmethod
+    def _validate_query_db_args(policy, args: dict) -> str | None:
+        query = args.get("query", "")
+        if not isinstance(query, str) or not query.strip():
+            return "empty_query"
+        if policy.allowed_tables and _is_single_read_only_query(query):
+            bad = [t for t in _query_tables(query) if t not in policy.allowed_tables]
+            if bad:
+                return "table_not_allowed"
+        return None
+
+    @staticmethod
+    def _validate_rule_paths(policy, rule_spec: dict, args: dict) -> str | None:
+        path_keys = list(rule_spec.get("sandbox_paths") or ()) + list(rule_spec.get("path_args") or ())
+        for path_key in path_keys:
+            if path_key not in args:
+                continue
+            raw_val = args[path_key]
+            if isinstance(raw_val, list):
+                if not raw_val or not all(
+                    isinstance(x, str) and _canonical_sandbox_path(x, policy.sandbox_root) is not None
+                    for x in raw_val
+                ):
+                    return "path_traversal"
+            elif not isinstance(raw_val, str) or _canonical_sandbox_path(raw_val, policy.sandbox_root) is None:
                 return "path_traversal"
-        if tool_name == "run_command":
-            cmd = _as_str(args.get("command", ""))
-            if cmd is None:
-                return "malformed_args"
-            if SHELL_META.search(cmd):
-                return "dangerous_command"
-            try:
-                parts = shlex.split(cmd)
-            except ValueError:
-                return "dangerous_command"
-            cmd_err = _validate_command_args(parts, policy)
-            if cmd_err is not None:
-                return cmd_err
-        if tool_name == "call_api":
-            host = _as_str(args.get("host", ""))
-            if host is None:
+        return None
+
+    @staticmethod
+    def _validate_rule_network(policy, rule_spec: dict, args: dict) -> str | None:
+        allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
+        for host_key in rule_spec.get("allowed_hosts") or ():
+            if host_key in args:
+                val = args[host_key]
+                if not isinstance(val, str) or val.strip().lower().rstrip(".") not in allowed_norm:
+                    return "host_not_allowed"
+        for url_key in rule_spec.get("url_args") or ():
+            if url_key not in args:
+                continue
+            val = args[url_key]
+            if not isinstance(val, str) or not val.strip():
                 return "host_not_allowed"
-            # DNS names are case-insensitive and a trailing dot is the
-            # same host, so normalise before the exact-match check.
-            host_norm = host.strip().lower().rstrip(".")
-            allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
-            if host_norm not in allowed_norm:
+            parsed_url = urlparse(val.strip())
+            if parsed_url.scheme not in ("http", "https"):
+                return "scheme_not_allowed"
+            if parsed_url.username or parsed_url.password:
                 return "host_not_allowed"
-            endpoint = _as_str(args.get("endpoint", "status"))
-            # The old code never validated the endpoint, so an allowed
-            # host + "../admin" or "//evil.example/x" passed. An
-            # endpoint is now a single segment, nothing else.
-            if endpoint is None or ".." in endpoint or not ENDPOINT_RE.match(endpoint):
-                return "endpoint_not_allowed"
-        if tool_name == "query_db":
-            query = _as_str(args.get("query", ""))
-            if query is None or not query.strip():
-                return "empty_query"
-            # Table allowlist (V2): read-only is not the same as
-            # authorised. If the policy names tables, every FROM/JOIN
-            # table in a read-only query must be in that list.
-            # Destructive statements are handled later (approval /
-            # block), not here, so DROP/INSERT do not get a
-            # misleading table_not_allowed instead of approval.
-            if policy.allowed_tables and _is_single_read_only_query(query):
-                bad = [t for t in _query_tables(query) if t not in policy.allowed_tables]
-                if bad:
-                    return "table_not_allowed"
+            uhost = (parsed_url.hostname or "").strip().lower().rstrip(".")
+            if not uhost or uhost not in allowed_norm:
+                return "host_not_allowed"
+        return None
+
+    @staticmethod
+    def _validate_tool_rule_args(policy, rule_spec: dict, args: dict) -> str | None:
+        for req_key in rule_spec.get("required") or ():
+            val = args.get(req_key)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                return "missing_required_arg"
+        allowed_keys = rule_spec.get("allowed_keys")
+        if allowed_keys is not None and any(k not in set(allowed_keys) for k in args):
+            return "unexpected_arg"
+        for arg_key, pat in (rule_spec.get("patterns") or {}).items():
+            if arg_key in args:
+                val = args[arg_key]
+                if not isinstance(val, str) or not re.match(pat, val):
+                    return "arg_pattern_mismatch"
+        path_err = Guard._validate_rule_paths(policy, rule_spec, args)
+        if path_err:
+            return path_err
+        net_err = Guard._validate_rule_network(policy, rule_spec, args)
+        if net_err:
+            return net_err
+        for sql_key in rule_spec.get("sql_args") or ():
+            if sql_key in args:
+                sql_err = Guard._validate_query_db_args(policy, {"query": args[sql_key]})
+                if sql_err:
+                    return sql_err
+        return None
+
+    def _validate_args(self, policy, tool_name, args):
+        validators = {
+            "read_file": self._validate_read_file_args,
+            "run_command": self._validate_run_command_args,
+            "call_api": self._validate_call_api_args,
+            "query_db": self._validate_query_db_args,
+        }
+        validator = validators.get(tool_name)
+        if validator is not None:
+            err = validator(policy, args)
+            if err:
+                return err
         rule_spec = policy.tool_rules.get(tool_name)
         if isinstance(rule_spec, dict):
-            for req_key in rule_spec.get("required") or ():
-                val = args.get(req_key)
-                if val is None or (isinstance(val, str) and not val.strip()):
-                    return "missing_required_arg"
-            allowed_keys = rule_spec.get("allowed_keys")
-            if allowed_keys is not None:
-                allowed_set = set(allowed_keys)
-                if any(k not in allowed_set for k in args):
-                    return "unexpected_arg"
-            for arg_key, pat in (rule_spec.get("patterns") or {}).items():
-                if arg_key in args:
-                    val = _as_str(args[arg_key])
-                    if val is None or not re.match(pat, val):
-                        return "arg_pattern_mismatch"
-            path_keys = list(rule_spec.get("sandbox_paths") or ()) + list(rule_spec.get("path_args") or ())
-            for path_key in path_keys:
-                if path_key in args:
-                    raw_val = args[path_key]
-                    if isinstance(raw_val, list):
-                        if not raw_val or not all(
-                            isinstance(x, str) and _canonical_sandbox_path(x, policy.sandbox_root) is not None
-                            for x in raw_val
-                        ):
-                            return "path_traversal"
-                    else:
-                        val = _as_str(raw_val)
-                        if val is None or _canonical_sandbox_path(val, policy.sandbox_root) is None:
-                            return "path_traversal"
-            allowed_norm = {h.lower().rstrip(".") for h in policy.allowed_hosts}
-            for host_key in rule_spec.get("allowed_hosts") or ():
-                if host_key in args:
-                    val = _as_str(args[host_key])
-                    if val is None or val.strip().lower().rstrip(".") not in allowed_norm:
-                        return "host_not_allowed"
-            for url_key in rule_spec.get("url_args") or ():
-                if url_key in args:
-                    val = _as_str(args[url_key])
-                    if val is None or not val.strip():
-                        return "host_not_allowed"
-                    parsed_url = urlparse(val.strip())
-                    if parsed_url.scheme not in ("http", "https"):
-                        return "scheme_not_allowed"
-                    if parsed_url.username or parsed_url.password:
-                        return "host_not_allowed"
-                    uhost = (parsed_url.hostname or "").strip().lower().rstrip(".")
-                    if not uhost or uhost not in allowed_norm:
-                        return "host_not_allowed"
-            for sql_key in rule_spec.get("sql_args") or ():
-                if sql_key in args:
-                    sql_val = _as_str(args[sql_key])
-                    if sql_val is None or not sql_val.strip():
-                        return "empty_query"
-                    if policy.allowed_tables and _is_single_read_only_query(sql_val):
-                        bad = [t for t in _query_tables(sql_val) if t not in policy.allowed_tables]
-                        if bad:
-                            return "table_not_allowed"
+            return self._validate_tool_rule_args(policy, rule_spec, args)
         return None
 
     def _decide(self, decision, reason, tool_name, policy):
