@@ -48,3 +48,37 @@ class TestAuditSinks(unittest.TestCase):
         self.assertIsInstance(make_audit_sink("sqlite", tempfile.mktemp()), SqliteAuditLog)
         with self.assertRaises(ValueError):
             make_audit_sink("postgres", "x")
+
+    def test_jsonl_hash_chain_and_tamper_detection(self):
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "audit.jsonl"
+            log = AuditLog(p, hmac_key="test-hmac-secret")
+            log.append({"agent": "a", "tool": "read_file", "decision": "ALLOW", "reason": "ok"})
+            log.append({"agent": "a", "tool": "query_db", "decision": "BLOCK", "reason": "table_not_allowed"})
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+            self.assertTrue(log.verify())
+            # Wrong HMAC key fails verification
+            self.assertFalse(AuditLog(p, hmac_key="wrong").verify())
+            # Tampering with a record breaks verification
+            p.write_text(p.read_text().replace("table_not_allowed", "ok"))
+            self.assertFalse(log.verify())
+
+    def test_sqlite_hash_chain_wal_and_tamper_detection(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "audit.db"
+            log = SqliteAuditLog(p, hmac_key="test-hmac-secret")
+            log.append({"agent": "a", "tool": "read_file", "decision": "ALLOW", "reason": "ok"})
+            log.append({"agent": "a", "tool": "run_command", "decision": "BLOCK", "reason": "command_not_allowed"})
+            self.assertTrue(log.verify())
+            self.assertFalse(SqliteAuditLog(p, hmac_key="wrong").verify())
+            conn = sqlite3.connect(p)
+            try:
+                mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(mode.lower(), "wal")
+                conn.execute("UPDATE audit SET reason='tampered' WHERE id=1")
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertFalse(log.verify())

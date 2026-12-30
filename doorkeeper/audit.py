@@ -19,25 +19,100 @@ needing a driver for every database:
 ``stats()`` is implemented for the built-in sinks. Custom sinks may
 implement it too, or omit it — the guard never calls ``stats()``.
 """
+import hashlib
+import hmac
 import json
+import os
 import sqlite3
 import threading
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+_GENESIS_HASH = "0" * 64
+
+
+def _canonical_json(obj: dict) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def _compute_entry_hash(prev_hash: str, payload: dict, hmac_key: str | None = None) -> str:
+    body = f"{prev_hash}:{_canonical_json(payload)}".encode("utf-8")
+    if hmac_key:
+        return hmac.new(hmac_key.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return hashlib.sha256(body).hexdigest()
+
 
 class AuditLog:
-    """JSONL audit log. Default sink."""
+    """Tamper-evident hash-chained JSONL audit log. Default sink."""
 
-    def __init__(self, path="audit.jsonl"):
+    def __init__(self, path="audit.jsonl", hmac_key: str | None = None):
         self.path = Path(path)
+        self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
         self._lock = threading.Lock()
+        self._last_hash = self._read_last_hash()
+
+    def _read_last_hash(self) -> str:
+        if not self.path.exists():
+            return _GENESIS_HASH
+        last = _GENESIS_HASH
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    rec = json.loads(stripped)
+                    if isinstance(rec, dict) and isinstance(rec.get("entry_hash"), str):
+                        last = rec["entry_hash"]
+        except (OSError, ValueError):
+            pass
+        return last
 
     def append(self, record: dict):
         with self._lock:
-            with self.path.open("a") as f:
-                f.write(json.dumps(record, sort_keys=True) + "\n")
+            payload = dict(record)
+            payload.pop("prev_hash", None)
+            payload.pop("entry_hash", None)
+            prev_hash = self._last_hash
+            entry_hash = _compute_entry_hash(prev_hash, payload, self.hmac_key)
+            entry = dict(payload)
+            entry["prev_hash"] = prev_hash
+            entry["entry_hash"] = entry_hash
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, sort_keys=True) + "\n")
+                f.flush()
+            self._last_hash = entry_hash
+
+    def verify(self) -> bool:
+        """Verify SHA-256 hash chain (and HMAC if configured) across all lines."""
+        with self._lock:
+            if not self.path.exists():
+                return True
+            expected_prev = _GENESIS_HASH
+            with self.path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        rec = json.loads(stripped)
+                    except ValueError:
+                        return False
+                    if not isinstance(rec, dict):
+                        return False
+                    prev_hash = rec.get("prev_hash")
+                    entry_hash = rec.get("entry_hash")
+                    if prev_hash != expected_prev or not isinstance(entry_hash, str):
+                        return False
+                    payload = {k: v for k, v in rec.items() if k not in ("prev_hash", "entry_hash")}
+                    computed = _compute_entry_hash(expected_prev, payload, self.hmac_key)
+                    if not hmac.compare_digest(entry_hash, computed):
+                        return False
+                    expected_prev = entry_hash
+            return True
 
     def stats(self):
         counts = Counter()
@@ -45,53 +120,115 @@ class AuditLog:
         with self._lock:
             if not self.path.exists():
                 return {"total": 0, "by_decision": {}, "by_reason": {}}
-            lines = self.path.read_text().splitlines()
-        for line in lines:
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            counts[r.get("decision", "?")] += 1
-            by_reason[r.get("reason", "?")] += 1
+            with self.path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    r = json.loads(line)
+                    counts[r.get("decision", "?")] += 1
+                    by_reason[r.get("reason", "?")] += 1
         return {"total": sum(counts.values()), "by_decision": dict(counts), "by_reason": dict(by_reason)}
 
 
 class SqliteAuditLog:
-    """SQLite audit log. Stdlib only, queryable with SQL."""
+    """Tamper-evident SQLite audit log with WAL mode and busy_timeout."""
 
-    def __init__(self, path="audit.db"):
+    def __init__(self, path="audit.db", hmac_key: str | None = None):
         self.path = Path(path)
-        conn = sqlite3.connect(self.path)
+        self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
+        self._lock = threading.Lock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._connect()
         try:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS audit ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                 "created_at TEXT NOT NULL, agent TEXT, tool TEXT, "
-                "decision TEXT, reason TEXT)"
+                "decision TEXT, reason TEXT, prev_hash TEXT, entry_hash TEXT)"
             )
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(audit)").fetchall()}
+            if "prev_hash" not in cols:
+                conn.execute("ALTER TABLE audit ADD COLUMN prev_hash TEXT")
+            if "entry_hash" not in cols:
+                conn.execute("ALTER TABLE audit ADD COLUMN entry_hash TEXT")
             conn.commit()
         finally:
             conn.close()
+        try:
+            os.chmod(str(self.path), 0o600)
+        except OSError:
+            pass
+
+    def _connect(self):
+        conn = sqlite3.connect(self.path, timeout=5.0)
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
 
     def append(self, record: dict):
-        conn = sqlite3.connect(self.path)
-        try:
-            conn.execute(
-                "INSERT INTO audit (created_at, agent, tool, decision, reason) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    datetime.now(timezone.utc).isoformat(),
-                    record.get("agent"),
-                    record.get("tool"),
-                    record.get("decision"),
-                    record.get("reason"),
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        with self._lock:
+            created_at = datetime.now(timezone.utc).isoformat()
+            payload = {
+                "created_at": created_at,
+                "agent": record.get("agent"),
+                "tool": record.get("tool"),
+                "decision": record.get("decision"),
+                "reason": record.get("reason"),
+            }
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT entry_hash FROM audit ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                prev_hash = row[0] if row and row[0] else _GENESIS_HASH
+                entry_hash = _compute_entry_hash(prev_hash, payload, self.hmac_key)
+                conn.execute(
+                    "INSERT INTO audit (created_at, agent, tool, decision, reason, prev_hash, entry_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        created_at,
+                        payload["agent"],
+                        payload["tool"],
+                        payload["decision"],
+                        payload["reason"],
+                        prev_hash,
+                        entry_hash,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def verify(self) -> bool:
+        """Verify SHA-256 hash chain (and HMAC if configured) across all SQLite rows."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT created_at, agent, tool, decision, reason, prev_hash, entry_hash "
+                    "FROM audit ORDER BY id ASC"
+                ).fetchall()
+            finally:
+                conn.close()
+            expected_prev = _GENESIS_HASH
+            for created_at, agent, tool, decision, reason, prev_hash, entry_hash in rows:
+                if prev_hash != expected_prev or not isinstance(entry_hash, str):
+                    return False
+                payload = {
+                    "created_at": created_at,
+                    "agent": agent,
+                    "tool": tool,
+                    "decision": decision,
+                    "reason": reason,
+                }
+                computed = _compute_entry_hash(expected_prev, payload, self.hmac_key)
+                if not hmac.compare_digest(entry_hash, computed):
+                    return False
+                expected_prev = entry_hash
+            return True
 
     def stats(self):
-        conn = sqlite3.connect(self.path)
+        conn = self._connect()
         try:
             total = conn.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
             by_decision = dict(conn.execute(
