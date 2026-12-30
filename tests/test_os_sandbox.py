@@ -77,7 +77,10 @@ class TestOSSandbox(unittest.TestCase):
                 self.assertEqual(dec.reason, "tool_error:SandboxUnavailableError")
 
     def test_dev_commands_require_active_os_sandbox(self):
-        policy = Policy("ops", "key-ops", {"run_command"}, 30, sandbox_root="data/")
+        policy = Policy(
+            "ops", "key-ops", {"run_command"}, 30, sandbox_root="data/",
+            allowed_commands={"git"},
+        )
         with tempfile.TemporaryDirectory() as tmp:
             g = Guard(policies={"key-ops": policy}, audit_path=str(Path(tmp) / "audit.jsonl"))
             with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="none"):

@@ -155,11 +155,11 @@ def execute(tool: str, args: dict, policy) -> str:
             raise ValueError("invalid command syntax") from exc
         if not parts:
             raise ValueError("command not allowed")
+        from .guard import _validate_command_args
+        cmd_err = _validate_command_args(parts, policy)
+        if cmd_err is not None:
+            raise ValueError(cmd_err)
         prog = parts[0]
-        sandbox_active = os_sandbox.detect_sandbox_backend() != "none"
-        allowed = {"ls", "echo"} | (SANDBOXED_DEV_COMMANDS if sandbox_active else set())
-        if prog not in allowed:
-            raise ValueError("command not allowed")
         if prog == "echo":
             return " ".join(parts[1:])
         if prog == "git":
@@ -179,6 +179,32 @@ def execute(tool: str, args: dict, policy) -> str:
                     argv.append(str(candidate))
             if len(argv) == 1:
                 argv.append(str(_sandbox_root(policy)))
+        elif prog == "grep":
+            argv = list(parts)
+            # Re-verify and rewrite any explicit path args after pattern into sandbox_root
+            seen_pattern = False
+            has_path = False
+            rewritten = ["grep"]
+            for arg in parts[1:]:
+                if arg == "--":
+                    seen_pattern = True
+                    rewritten.append(arg)
+                    continue
+                if not seen_pattern and arg.startswith("-"):
+                    rewritten.append(arg)
+                    continue
+                if not seen_pattern:
+                    seen_pattern = True
+                    rewritten.append(arg)
+                    continue
+                candidate = _inside_sandbox(arg, policy)
+                if candidate is None:
+                    raise ValueError("grep argument outside sandbox")
+                rewritten.append(str(candidate))
+                has_path = True
+            if seen_pattern and not has_path:
+                rewritten.append(str(_sandbox_root(policy)))
+            argv = rewritten
         else:
             argv = parts
         result = os_sandbox.run_sandboxed(

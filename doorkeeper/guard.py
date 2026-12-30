@@ -276,6 +276,125 @@ def _is_single_read_only_query(query: str) -> bool:
     return first.startswith("select") or first.startswith("with")
 
 
+_GIT_FORBIDDEN_FLAGS = frozenset({
+    "--no-index", "--ext-diff", "--exec-path", "--config", "--output",
+    "--git-dir", "--work-tree", "--textconv", "-c",
+})
+_PYTEST_FORBIDDEN_FLAGS = frozenset({
+    "-c", "-p", "--override-ini", "--rootdir", "--confcutdir",
+    "--basetemp", "-o", "--plugin", "--pyargs",
+})
+_GREP_FORBIDDEN_FLAGS = frozenset({
+    "-f", "--file", "--exclude-from", "--directories",
+})
+
+
+def _is_sandbox_arg(arg: str, sandbox_root: str) -> bool:
+    return (
+        _canonical_sandbox_path(arg, sandbox_root) is not None
+        or arg == sandbox_root.rstrip("/")
+    )
+
+
+def _flag_matches(arg: str, forbidden: frozenset[str]) -> bool:
+    if arg in forbidden:
+        return True
+    for flag in forbidden:
+        if flag.startswith("--") and arg.startswith(flag + "="):
+            return True
+        if len(flag) == 2 and flag.startswith("-") and arg.startswith(flag) and arg != flag:
+            return True
+    return False
+
+
+def _validate_command_args(parts: list[str], policy) -> str | None:
+    """Validate `run_command` argv against policy allowlists, dangerous flags, and sandbox paths."""
+    from . import os_sandbox as _os_sandbox
+
+    if not parts:
+        return "command_not_allowed"
+    prog = parts[0]
+    base_allowed = set(tools.ALLOWED_COMMANDS)
+    opt_in_cmds = set(getattr(policy, "allowed_commands", ()) or ())
+    dev_cmds = {"git", "pytest", "grep"}
+    sandbox_active = _os_sandbox.detect_sandbox_backend() != "none"
+
+    if prog in base_allowed:
+        pass
+    elif prog in dev_cmds:
+        # Dev commands are strictly opt-in per policy AND require an active OS sandbox.
+        if prog not in opt_in_cmds or not sandbox_active:
+            return "command_not_allowed"
+    else:
+        return "command_not_allowed"
+
+    if any(p in ("rm", "curl", "wget") for p in parts):
+        return "dangerous_command"
+
+    if prog == "ls":
+        for arg in parts[1:]:
+            if arg.startswith("-"):
+                continue
+            if not _is_sandbox_arg(arg, policy.sandbox_root):
+                return "path_outside_sandbox"
+        return None
+
+    if prog == "git":
+        if len(parts) < 2 or parts[1] not in {"status", "diff", "log", "branch", "show"}:
+            return "command_not_allowed"
+        sub = parts[1]
+        after_dd = False
+        for arg in parts[2:]:
+            if arg == "--":
+                after_dd = True
+                continue
+            if not after_dd and arg.startswith("-"):
+                if _flag_matches(arg, _GIT_FORBIDDEN_FLAGS):
+                    return "dangerous_command"
+                continue
+            if after_dd:
+                if not _is_sandbox_arg(arg, policy.sandbox_root):
+                    return "path_outside_sandbox"
+            elif sub == "show" and ":" in arg:
+                _, path_part = arg.split(":", 1)
+                if path_part.startswith("/") or ".." in path_part.split("/"):
+                    return "path_outside_sandbox"
+            elif sub in {"status", "diff", "log"} and ("/" in arg or ".." in arg):
+                if not _is_sandbox_arg(arg, policy.sandbox_root):
+                    return "path_outside_sandbox"
+        return None
+
+    if prog == "grep":
+        seen_pattern = False
+        for arg in parts[1:]:
+            if arg == "--":
+                seen_pattern = True
+                continue
+            if not seen_pattern and arg.startswith("-"):
+                if _flag_matches(arg, _GREP_FORBIDDEN_FLAGS):
+                    return "dangerous_command"
+                continue
+            if not seen_pattern:
+                seen_pattern = True
+                continue
+            if not _is_sandbox_arg(arg, policy.sandbox_root):
+                return "path_outside_sandbox"
+        return None
+
+    if prog == "pytest":
+        for arg in parts[1:]:
+            if arg.startswith("-"):
+                if _flag_matches(arg, _PYTEST_FORBIDDEN_FLAGS):
+                    return "dangerous_command"
+                continue
+            path_part = arg.split("::", 1)[0]
+            if path_part and not _is_sandbox_arg(path_part, policy.sandbox_root):
+                return "path_outside_sandbox"
+        return None
+
+    return None
+
+
 class Guard:
     def __init__(self, policies=None, audit_path="audit.jsonl", audit_sink=None, executor=None, approvals_path=None,
                  scanner="regex", classifier=None):
@@ -299,7 +418,7 @@ class Guard:
                            v.rate_limit_per_minute, v.requires_approval_for_high_risk,
                            set(v.allowed_hosts), v.sandbox_root,
                            set(v.allowed_tables), v.tenant_id, v.expires_at,
-                           dict(v.tool_rules))
+                           dict(v.tool_rules), set(v.allowed_commands))
                 for k, v in DEFAULT_POLICIES.items()
             }
         else:
@@ -727,29 +846,9 @@ class Guard:
                 parts = shlex.split(cmd)
             except ValueError:
                 return "dangerous_command"
-            from . import os_sandbox as _os_sandbox
-            sandbox_active = _os_sandbox.detect_sandbox_backend() != "none"
-            allowed_cmds = set(tools.ALLOWED_COMMANDS)
-            if sandbox_active:
-                allowed_cmds |= {"git", "pytest", "grep"}
-            if not parts or parts[0] not in allowed_cmds:
-                return "command_not_allowed"
-            if parts[0] == "git" and (
-                len(parts) < 2 or parts[1] not in {"status", "diff", "log", "branch", "show"}
-            ):
-                return "command_not_allowed"
-            if any(p in ("rm", "curl", "wget") for p in parts):
-                return "dangerous_command"
-            # The old code validated the first token only. "ls /etc"
-            # and "ls data/../../etc" both passed. Now ls arguments
-            # must be flags or paths inside the sandbox.
-            if parts[0] == "ls":
-                for arg in parts[1:]:
-                    if arg.startswith("-"):
-                        continue
-                    if _canonical_sandbox_path(arg, policy.sandbox_root) is None \
-                            and arg != policy.sandbox_root.rstrip("/"):
-                        return "path_outside_sandbox"
+            cmd_err = _validate_command_args(parts, policy)
+            if cmd_err is not None:
+                return cmd_err
         if tool_name == "call_api":
             host = _as_str(args.get("host", ""))
             if host is None:

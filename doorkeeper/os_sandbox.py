@@ -241,7 +241,6 @@ def generate_seatbelt_profile(
         str(Path(sys.prefix).resolve()),
         str(Path(sys.base_prefix).resolve()),
         str(Path(sys.executable).resolve().parent),
-        str(_workspace_root()),
     ]
     for extra in extra_read_paths or ():
         ro_paths.append(str(Path(extra).resolve()))
@@ -369,7 +368,6 @@ def _make_linux_preexec(
         "/dev/null", "/dev/urandom",
         str(Path(sys.prefix).resolve()),
         str(Path(sys.base_prefix).resolve()),
-        str(_workspace_root()),
     ]
     rw_paths = [str(sandbox_root.resolve()), str(temp_dir.resolve())]
     abi = _probe_landlock_abi() if apply_landlock else 0
@@ -412,24 +410,33 @@ def _make_linux_preexec(
             raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")
 
         try:
-            for path_list, access in ((ro_paths, _LANDLOCK_RO_ACCESS), (rw_paths, _LANDLOCK_RW_ACCESS)):
+            for is_rw, path_list, access in (
+                (False, ro_paths, _LANDLOCK_RO_ACCESS),
+                (True, rw_paths, _LANDLOCK_RW_ACCESS),
+            ):
                 for p in path_list:
                     if not os.path.exists(p):
+                        if is_rw:
+                            raise OSError(errno.ENOENT, f"required sandbox rw path missing: {p}")
                         continue
                     flags = os.O_RDONLY | getattr(os, "O_PATH", 0) | os.O_CLOEXEC
                     try:
                         fd = os.open(p, flags)
-                    except OSError:
+                    except OSError as exc:
+                        if is_rw:
+                            raise OSError(exc.errno or errno.EACCES, f"cannot open sandbox rw path {p}") from exc
                         continue
                     try:
                         rule = _LandlockPathBeneathAttr(allowed_access=access, parent_fd=fd)
-                        libc.syscall(
+                        rc = libc.syscall(
                             _SYS_LANDLOCK_ADD_RULE,
                             ctypes.c_int(ruleset_fd),
                             ctypes.c_int(_LANDLOCK_RULE_PATH_BENEATH),
                             ctypes.byref(rule),
                             ctypes.c_uint32(0),
                         )
+                        if rc != 0:
+                            raise OSError(ctypes.get_errno(), f"landlock_add_rule failed for {p}")
                     finally:
                         os.close(fd)
 
@@ -440,8 +447,8 @@ def _make_linux_preexec(
 
         # Block UDP as well as TCP (AF_INET / AF_INET6) via seccomp-BPF when allow_network=False
         # (Landlock ABI v4 restricts TCP bind/connect only; seccomp closes UDP/DNS egress too).
-        if not allow_network:
-            _install_linux_network_seccomp(libc)
+        if not allow_network and not _install_linux_network_seccomp(libc):
+            raise OSError(ctypes.get_errno() or errno.ENOSYS, "seccomp network filter installation failed")
 
     return _preexec
 

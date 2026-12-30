@@ -135,5 +135,69 @@ class TestWave1Hardening(unittest.TestCase):
             self.assertEqual(len(up2.requests), 0)
 
 
+class TestWave2Hardening(unittest.TestCase):
+    def test_seatbelt_profile_excludes_workspace_root(self):
+        from doorkeeper import os_sandbox
+        with tempfile.TemporaryDirectory() as ws_tmp:
+            ws = Path(ws_tmp).resolve()
+            sb = ws / "data"
+            tmp_dir = ws / "tmp"
+            sb.mkdir()
+            tmp_dir.mkdir()
+            old_env = os.environ.get("DOORKEEPER_ROOT")
+            os.environ["DOORKEEPER_ROOT"] = str(ws)
+            try:
+                profile = os_sandbox.generate_seatbelt_profile(sb, tmp_dir, allow_network=False)
+                self.assertNotIn(f'(allow file-read* (subpath "{ws}"))', profile)
+                self.assertIn(str(sb), profile)
+            finally:
+                if old_env is None:
+                    os.environ.pop("DOORKEEPER_ROOT", None)
+                else:
+                    os.environ["DOORKEEPER_ROOT"] = old_env
+
+    def test_seccomp_bpf_builder_handles_supported_and_unknown_archs(self):
+        from doorkeeper import os_sandbox
+        bpf_x86 = os_sandbox._build_block_inet_seccomp_bpf("x86_64")
+        bpf_arm = os_sandbox._build_block_inet_seccomp_bpf("aarch64")
+        bpf_unk = os_sandbox._build_block_inet_seccomp_bpf("sparc64")
+        self.assertIsNotNone(bpf_x86)
+        self.assertIsNotNone(bpf_arm)
+        self.assertEqual(len(bpf_x86), 9)
+        self.assertEqual(len(bpf_arm), 9)
+        self.assertIsNone(bpf_unk)
+
+    def test_dev_commands_opt_in_and_arg_confinement(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            # Without allowed_commands, git/pytest/grep are blocked even with sandbox active.
+            pol_default = Policy("a", "key-def", {"run_command"}, sandbox_root="data/")
+            g_def = Guard(policies={"key-def": pol_default}, audit_path=str(Path(tmp) / "a1.jsonl"))
+            with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="seatbelt"):
+                for cmd in ("git status", "grep foo data/a.txt", "pytest data/test_a.py"):
+                    self.assertEqual(
+                        g_def.validate("key-def", "run_command", {"command": cmd}).reason,
+                        "command_not_allowed",
+                    )
+
+            # With allowed_commands, dangerous flags and out-of-sandbox paths are still blocked.
+            pol_opt = Policy(
+                "a", "key-opt", {"run_command"}, sandbox_root="data/",
+                allowed_commands={"git", "grep", "pytest"},
+            )
+            g_opt = Guard(policies={"key-opt": pol_opt}, audit_path=str(Path(tmp) / "a2.jsonl"))
+            with mock.patch("doorkeeper.os_sandbox.detect_sandbox_backend", return_value="seatbelt"):
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "git status"}).decision, "ALLOW")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "git diff --no-index /etc/passwd data/a"}).reason, "dangerous_command")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "git show HEAD:/etc/passwd"}).reason, "path_outside_sandbox")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "grep secret /etc/passwd"}).reason, "path_outside_sandbox")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "grep -f /etc/passwd data/a"}).reason, "dangerous_command")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "grep ok data/notes.txt"}).decision, "ALLOW")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "pytest -p evil data/t.py"}).reason, "dangerous_command")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "pytest --override-ini=a=b data/t.py"}).reason, "dangerous_command")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "pytest /etc/passwd"}).reason, "path_outside_sandbox")
+                self.assertEqual(g_opt.validate("key-opt", "run_command", {"command": "pytest data/test_ok.py::test_x"}).decision, "ALLOW")
+
+
 if __name__ == "__main__":
     unittest.main()

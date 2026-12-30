@@ -197,6 +197,7 @@ class Policy:
     tenant_id: str = "default"
     expires_at: float | None = None
     tool_rules: dict = field(default_factory=dict)
+    allowed_commands: set = field(default_factory=set)
 
     def to_dict(self):
         """JSON form used by the management app and policies.json."""
@@ -214,6 +215,8 @@ class Policy:
         }
         if self.tool_rules:
             data["tool_rules"] = self.tool_rules
+        if self.allowed_commands:
+            data["allowed_commands"] = sorted(self.allowed_commands)
         return data
 
     @classmethod
@@ -261,6 +264,14 @@ class Policy:
                 expires_at = float(expires_at)
             except (TypeError, ValueError):
                 raise ValueError("expires_at must be epoch seconds")
+        allowed_commands = set()
+        raw_commands = d.get("allowed_commands") or []
+        if not isinstance(raw_commands, list):
+            raise ValueError("allowed_commands must be a list of command names")
+        for c in raw_commands:
+            if not isinstance(c, str) or not _TOOL_NAME_RE.match(c):
+                raise ValueError(f"invalid command in allowed_commands: {c!r}")
+            allowed_commands.add(c)
         return cls(
             agent_id=str(d["agent_id"]),
             key=str(d["key"]),
@@ -273,6 +284,7 @@ class Policy:
             tenant_id=tenant_id,
             expires_at=expires_at,
             tool_rules=tool_rules,
+            allowed_commands=allowed_commands,
         )
 
 
