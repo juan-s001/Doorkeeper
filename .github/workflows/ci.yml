@@ -53,3 +53,14 @@ jobs:
         run: python -m pip install --upgrade pip pytest
       - name: Run tests (Seatbelt sandbox)
         run: python -m pytest tests/ -q
+      - name: Diagnose Seatbelt ls on failure
+        if: failure()
+        run: |
+          python -c "
+          from doorkeeper import os_sandbox
+          from doorkeeper.policy import Policy
+          p = Policy('ops', 'key-ops', {'run_command'}, 30, sandbox_root='data/')
+          r = os_sandbox.run_sandboxed(['ls', str(os_sandbox._resolve_sandbox_root(p))], p, cwd=os_sandbox._resolve_sandbox_root(p), allow_network=False)
+          print('RC:', r.returncode, 'STDOUT:', repr(r.stdout), 'STDERR:', repr(r.stderr))
+          print('PROFILE:\n', os_sandbox.generate_seatbelt_profile(os_sandbox._resolve_sandbox_root(p), os_sandbox.Path('/tmp')))
+          "
