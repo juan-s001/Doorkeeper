@@ -8,7 +8,7 @@ Drop `doorkeeper wrap` in front of any third-party stdio MCP server (Claude Code
 
 Zero external dependencies (`Python 3.10+` standard library only). Model-agnostic: works with any MCP client, OpenAI, Anthropic, Gemini, Ollama, or LangChain without calling an LLM in the security path.
 
-**Docs:** [Installation](docs/installation.md) · [Wrap an MCP server](#wrap-any-mcp-server-in-one-command) · [HTTP Quickstart](#http-server-quickstart) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Benchmarks](BENCHMARKS.md) · [Roadmap](docs/ROADMAP.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Multi-agent](docs/multi-agent.md) · [FAQ](docs/faq.md)
+**Docs:** [Installation](docs/installation.md) · [Wrap an MCP server](#wrap-any-mcp-server-in-one-command) · [HTTP Quickstart](#http-server-quickstart) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Benchmarks](docs/BENCHMARKS.md) · [Roadmap](docs/ROADMAP.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Multi-agent](docs/multi-agent.md) · [FAQ](docs/faq.md)
 
 ![Doorkeeper demo](https://raw.githubusercontent.com/juan-s001/Doorkeeper/v0.3.1/docs/demo.gif)
 
@@ -78,7 +78,7 @@ Every tool call passes through a fail-closed pipeline before execution and befor
 
 ## Benchmarks (v0.2 — 218 scenarios)
 
-Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([BENCHMARKS.md](BENCHMARKS.md)). Note: `100%` reflects passing Doorkeeper's own deterministic regression and adversarial scenario suite, not a guarantee against novel bypasses.
+Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Note: `100%` reflects passing Doorkeeper's own deterministic regression and adversarial scenario suite, not a guarantee against novel bypasses.
 
 | Metric | Unguarded MCP | Doorkeeper (`regex` + OS Sandbox) |
 | --- | ---: | ---: |
@@ -162,7 +162,7 @@ Demo agents (demo keys only — rotate before exposing outside localhost; see [S
 
 ## Learn more
 
-- [Benchmarks](BENCHMARKS.md) — v0.2 211-scenario evaluation breakdown + live `MCPProxy` P50/P95/P99 latency
+- [Benchmarks](docs/BENCHMARKS.md) — v0.2 211-scenario evaluation breakdown + live `MCPProxy` P50/P95/P99 latency
 - [Roadmap](docs/ROADMAP.md) — P0/P1/P2 roadmap, success criteria, and tracked issues
 - [How to use](docs/usage.md) — MCP proxy, HTTP server, Python library, and `/admin` UI
 - [Configuration](docs/configuration.md) — environment variables, `ToolRule` policies, and `REQUIRE_OS_SANDBOX`
@@ -174,4 +174,6 @@ Demo agents (demo keys only — rotate before exposing outside localhost; see [S
 - [Security](docs/security.md) — pentest results and deployment checklist
 - [Limitations and roadmap](docs/limitations-and-roadmap.md) — current limitations and planned work
 
-Design and architecture details: [DESIGN.md](DESIGN.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [TEMPLATES.md](TEMPLATES.md).
+Design and architecture details: [docs/DESIGN.md](docs/DESIGN.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/templates-reference.md](docs/templates-reference.md), [docs/USE_CASES.md](docs/USE_CASES.md), and [docs/PENTEST.md](docs/PENTEST.md).
+
+> **Production audit integrity:** Built-in JSONL and SQLite audit logs are mode `0600` and SHA-256 hash-chained by default. Because unkeyed hash chains can be recomputed wholesale by anyone with write access to the log file, **set `AUDIT_HMAC_KEY` in production** (or pass `hmac_key=...` to `AuditLog` / `SqliteAuditLog`) to enable HMAC-SHA256 authenticated chains.

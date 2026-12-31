@@ -18,6 +18,12 @@ needing a driver for every database:
 
 ``stats()`` is implemented for the built-in sinks. Custom sinks may
 implement it too, or omit it — the guard never calls ``stats()``.
+
+Tamper-evidence: both built-in sinks maintain a SHA-256 hash chain
+(``prev_hash`` / ``entry_hash``) and create files with mode ``0600``.
+Unkeyed hash chains can be recomputed wholesale by anyone who can write
+the file, so **set ``AUDIT_HMAC_KEY`` (or pass ``hmac_key=...``) in
+production** to authenticate every record with HMAC-SHA256.
 """
 import hashlib
 import hmac
