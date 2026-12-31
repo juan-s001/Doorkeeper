@@ -80,12 +80,12 @@ ADMIN_UI_CSP = (
 
 
 class Handler(BaseHTTPRequestHandler):
-    def setup(self):
+    def setup(self) -> None:
         if hasattr(self.request, "settimeout"):
             self.request.settimeout(REQUEST_TIMEOUT_SECONDS)
         super().setup()
 
-    def end_headers(self):
+    def end_headers(self) -> None:
         csp = getattr(self, "_csp_override", DEFAULT_CSP)
         self._csp_override = DEFAULT_CSP
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -94,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", csp)
         super().end_headers()
 
-    def _send_json(self, code, obj):
+    def _send_json(self, code, obj) -> None:
         payload = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -127,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _admin_ok(self, *, require_json_ct: bool = False):
+    def _admin_ok(self, *, require_json_ct: bool = False) -> bool:
         """Require valid X-Admin-Key (even on localhost) plus Host/Origin CSRF checks."""
         if not self._host_and_origin_ok():
             return False
@@ -142,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             self.headers.get("X-Admin-Key", "").encode(),
             ADMIN_KEY.encode())
 
-    def _read_body(self):
+    def _read_body(self) -> bytes | None:
         """Read the request body safely, or send an error and return None.
 
         The old code did int(Content-Length) outside any try, so a
@@ -166,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length) if length else b""
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if self.path == "/health":
             self._send_json(200, {"status": "ok"})
@@ -227,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
-    def _approval_action(self, approve: bool):
+    def _approval_action(self, approve: bool) -> None:
         if not self._admin_ok(require_json_ct=True):
             self.send_response(403)
             self.end_headers()
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"decision": d.decision, "reason": d.reason,
                               "output": d.output, "approval_id": d.approval_id})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/admin/approvals/approve":
             self._approval_action(approve=True)
@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"decision": d.decision, "reason": reason,
                               "output": d.output, "approval_id": d.approval_id})
 
-    def do_DELETE(self):
+    def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/admin/policies":
             if not self._admin_ok(require_json_ct=True):
@@ -364,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
-    def log_message(self, *args):
+    def log_message(self, *args) -> None:
         pass
 
 

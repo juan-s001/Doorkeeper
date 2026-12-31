@@ -238,7 +238,7 @@ class Policy:
     tool_rules: dict = field(default_factory=dict)
     allowed_commands: set = field(default_factory=set)
 
-    def to_dict(self, *, redact_key_value: bool = False, hash_key_value: bool = False):
+    def to_dict(self, *, redact_key_value: bool = False, hash_key_value: bool = False) -> dict:
         """JSON form used by the management app and policies.json."""
         data = {
             "agent_id": self.agent_id,
@@ -264,7 +264,7 @@ class Policy:
         return data
 
     @classmethod
-    def from_dict(cls, d: dict):
+    def from_dict(cls, d: dict) -> "Policy":
         if not isinstance(d, dict) or not d.get("agent_id"):
             raise ValueError("policy needs at least 'key' and 'agent_id'")
         raw_key = d.get("key") or d.get("key_hash")
@@ -356,7 +356,7 @@ DEFAULT_POLICIES = {
 }
 
 
-def load_policies(path):
+def load_policies(path) -> dict[str, Policy]:
     """Load {key: Policy} from a JSON file. File format: a list of
     policy dicts (see Policy.to_dict), or {"policies": [...]}."""
     data = json.loads(Path(path).read_text())
@@ -368,7 +368,7 @@ def load_policies(path):
     return policies
 
 
-def save_policies(policies, path):
+def save_policies(policies, path) -> None:
     """Save {key: Policy} atomically with 0600 permissions and hashed agent keys."""
     data = {"policies": [p.to_dict(hash_key_value=True) for p in policies.values()]}
     _atomic_write_private(path, json.dumps(data, indent=2, sort_keys=True) + "\n")

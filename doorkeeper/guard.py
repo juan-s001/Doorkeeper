@@ -35,7 +35,7 @@ class RateLimiter:
     that burst is impossible. A deque per key is cheap at this scale.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._hits = {}  # key -> deque[timestamp]
 
     def allow(self, key: str, limit: int, window_seconds: int = 60) -> bool:
@@ -72,7 +72,7 @@ def _decode_path(path: str) -> str:
     return decoded
 
 
-def _canonical_sandbox_path(path: str, sandbox_root: str):
+def _canonical_sandbox_path(path: str, sandbox_root: str) -> str | None:
     """Return the normalised path inside sandbox_root, or None.
 
     Normalise, don't just string-match: the old check looked for '..'
@@ -177,7 +177,7 @@ def _extract_from_clauses(stripped: str) -> list[str]:
     return clauses
 
 
-def _query_tables(query: str):
+def _query_tables(query: str) -> list[str]:
     """Table names mentioned after FROM or JOIN, lowercased, deduplicated.
 
     Handles comma-joins (``FROM a, b`` and ``FROM (SELECT ...) s, b``),
@@ -200,7 +200,7 @@ def _query_tables(query: str):
         )
     }
 
-    def _add(name: str):
+    def _add(name: str) -> None:
         cleaned = _clean_table_ident(name)
         if (
             cleaned
@@ -405,7 +405,7 @@ def _validate_command_args(parts: list[str], policy) -> str | None:
 
 class Guard:
     def __init__(self, policies=None, audit_path="audit.jsonl", audit_sink=None, executor=None, approvals_path=None,
-                 scanner="regex", classifier=None):
+                 scanner="regex", classifier=None) -> None:
         # Output scanner backend. "regex" is the default and stays it:
         # the classifier is opt-in (scanner="classifier", or SCANNER=classifier
         # on the server). An unknown name fails at construction, loudly,
@@ -459,7 +459,7 @@ class Guard:
         self._load_approvals()
 
     # --- Persistent approvals ----------------------------------------
-    def _load_approvals(self):
+    def _load_approvals(self) -> None:
         if not self.approvals_path:
             return
         try:
@@ -473,7 +473,7 @@ class Guard:
             # to refuse every tool call; the approval simply does not exist.
             self.pending_approvals = {}
 
-    def _lookup_policy(self, agent_key: str):
+    def _lookup_policy(self, agent_key: str) -> object | None:
         """Constant-time policy lookup supporting both plaintext and salted-hash keys."""
         if not isinstance(agent_key, str) or not agent_key:
             return None
@@ -483,7 +483,7 @@ class Guard:
                 matched = pol
         return matched
 
-    def _save_approvals(self):
+    def _save_approvals(self) -> None:
         if not self.approvals_path:
             return
         try:
@@ -508,7 +508,7 @@ class Guard:
 
     # --- Approvals ---------------------------------------------------
     def _create_approval(self, policy, tool_name, args, reason="destructive_sql_requires_approval",
-                         *, external: bool = False):
+                         *, external: bool = False) -> Decision:
         # Full UUID hex, not 8 chars: an 8-char id is only 32 bits
         # and guessable if an approval endpoint is ever exposed.
         # Approve/reject already require admin auth, but defence in
@@ -536,7 +536,7 @@ class Guard:
             return Decision("BLOCK", "audit_failure")
         return d
 
-    def list_approvals(self):
+    def list_approvals(self) -> list[dict]:
         with self._lock:
             self._load_approvals()
             now = time.time()
@@ -656,7 +656,7 @@ class Guard:
         self._audit(policy, pending["tool"], d)
         return d
 
-    def _scan_and_decide(self, policy, tool_name, raw, audit_reason_prefix=None, audit=True):
+    def _scan_and_decide(self, policy, tool_name, raw, audit_reason_prefix=None, audit=True) -> Decision:
         """Scan tool output, optionally audit once, and return Decision."""
         text = raw if isinstance(raw, str) else str(raw)
         if self.scanner == "classifier":
@@ -678,7 +678,7 @@ class Guard:
             return Decision("BLOCK", "audit_failure")
         return d
 
-    def _execute_and_scan(self, policy, tool_name, args, audit_reason_prefix=None):
+    def _execute_and_scan(self, policy, tool_name, args, audit_reason_prefix=None) -> Decision:
         """Run the executor, scan the output, audit once, return Decision."""
         try:
             raw = self.executor(tool_name, args, policy)
@@ -687,11 +687,11 @@ class Guard:
         return self._scan_and_decide(policy, tool_name, raw, audit_reason_prefix=audit_reason_prefix)
 
     # --- Management: edit / configure / update policies -------------
-    def list_policies(self, *, redact_keys: bool = False):
+    def list_policies(self, *, redact_keys: bool = False) -> list[dict]:
         with self._lock:
             return [p.to_dict(redact_key_value=redact_keys) for p in self.policies.values()]
 
-    def upsert_policy(self, policy):
+    def upsert_policy(self, policy) -> object:
         with self._lock:
             self.policies[policy.key] = policy
             self._persist_policies()
@@ -726,13 +726,13 @@ class Guard:
             self._persist_policies()
             return True
 
-    def load_policies_from_file(self, path):
+    def load_policies_from_file(self, path) -> None:
         from .policy import load_policies
         with self._lock:
             self.policies = load_policies(path)
             self.policies_path = str(path)
 
-    def _persist_policies(self):
+    def _persist_policies(self) -> None:
         if self.policies_path:
             from .policy import save_policies
             save_policies(self.policies, self.policies_path)
@@ -833,7 +833,7 @@ class Guard:
         return False
 
     def _validate_locked(self, agent_key: str, tool_name: str, args: dict, *,
-                         external_approval: bool = False, skip_approval_gate: bool = False):
+                         external_approval: bool = False, skip_approval_gate: bool = False) -> tuple[object | None, Decision | None]:
         """Run pre-execution checks; return ``(policy, None)`` or ``(None, Decision)``."""
         if not isinstance(agent_key, str) or not isinstance(tool_name, str) or not isinstance(args, dict):
             d = Decision("BLOCK", "malformed_request")
@@ -990,7 +990,7 @@ class Guard:
                     return sql_err
         return None
 
-    def _validate_args(self, policy, tool_name, args):
+    def _validate_args(self, policy, tool_name, args) -> str | None:
         validators = {
             "read_file": self._validate_read_file_args,
             "run_command": self._validate_run_command_args,
@@ -1007,7 +1007,7 @@ class Guard:
             return self._validate_tool_rule_args(policy, rule_spec, args)
         return None
 
-    def _decide(self, decision, reason, tool_name, policy):
+    def _decide(self, decision, reason, tool_name, policy) -> Decision:
         d = Decision(decision, reason)
         if not self._audit(policy, tool_name, d) and decision != "BLOCK":
             return Decision("BLOCK", "audit_failure")

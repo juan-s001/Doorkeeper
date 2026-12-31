@@ -232,7 +232,7 @@ def _is_injection(text: str) -> str | None:
     return None
 
 
-def scan_output(text: str):
+def scan_output(text: str) -> tuple[bool, str, list[str]]:
     """Return (blocked, redacted_text, reasons).
 
     Injection -> blocked. Secrets/PII -> redacted, still allowed, so the

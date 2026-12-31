@@ -71,7 +71,7 @@ class MCPUpstreamProcess:
         sandbox: bool = False,
         allow_network: bool = False,
         require_os_sandbox: bool | None = None,
-    ):
+    ) -> None:
         if not command or not all(isinstance(arg, str) and arg for arg in command):
             raise ValueError("upstream command must be a non-empty list of strings")
         self.command = list(command)
@@ -182,7 +182,7 @@ class MCPProxy:
         agent_key: str,
         *,
         trusted_tool_names: set[str] | None = None,
-    ):
+    ) -> None:
         self.upstream = upstream
         self.guard = guard
         self.agent_key = agent_key

@@ -353,7 +353,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     performing TLS SNI and certificate verification against the original hostname."""
 
     def __init__(self, host: str, pinned_ip: str, port: int = 443,
-                 timeout: float = _API_TIMEOUT, context: ssl.SSLContext | None = None):
+                 timeout: float = _API_TIMEOUT, context: ssl.SSLContext | None = None) -> None:
         ctx = context if context is not None else ssl.create_default_context()
         super().__init__(host, port=port, timeout=timeout, context=ctx)
         self._original_host = host

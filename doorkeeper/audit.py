@@ -46,7 +46,7 @@ def _compute_entry_hash(prev_hash: str, payload: dict, hmac_key: str | None = No
 class AuditLog:
     """Tamper-evident hash-chained JSONL audit log. Default sink."""
 
-    def __init__(self, path="audit.jsonl", hmac_key: str | None = None):
+    def __init__(self, path="audit.jsonl", hmac_key: str | None = None) -> None:
         self.path = Path(path)
         self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
         self._lock = threading.Lock()
@@ -69,7 +69,7 @@ class AuditLog:
             pass
         return last
 
-    def append(self, record: dict):
+    def append(self, record: dict) -> None:
         with self._lock:
             payload = dict(record)
             payload.pop("prev_hash", None)
@@ -114,7 +114,7 @@ class AuditLog:
                     expected_prev = entry_hash
             return True
 
-    def stats(self):
+    def stats(self) -> dict:
         counts = Counter()
         by_reason = Counter()
         with self._lock:
@@ -133,7 +133,7 @@ class AuditLog:
 class SqliteAuditLog:
     """Tamper-evident SQLite audit log with WAL mode and busy_timeout."""
 
-    def __init__(self, path="audit.db", hmac_key: str | None = None):
+    def __init__(self, path="audit.db", hmac_key: str | None = None) -> None:
         self.path = Path(path)
         self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
         self._lock = threading.Lock()
@@ -159,13 +159,13 @@ class SqliteAuditLog:
         except OSError:
             pass
 
-    def _connect(self):
+    def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=5.0)
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
-    def append(self, record: dict):
+    def append(self, record: dict) -> None:
         with self._lock:
             created_at = datetime.now(timezone.utc).isoformat()
             payload = {
@@ -227,7 +227,7 @@ class SqliteAuditLog:
                 expected_prev = entry_hash
             return True
 
-    def stats(self):
+    def stats(self) -> dict:
         conn = self._connect()
         try:
             total = conn.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
@@ -240,7 +240,7 @@ class SqliteAuditLog:
         return {"total": total, "by_decision": by_decision, "by_reason": by_reason}
 
 
-def make_audit_sink(backend: str, path: str):
+def make_audit_sink(backend: str, path: str) -> AuditLog | SqliteAuditLog:
     """Build a built-in sink by name: ``jsonl`` (default) or ``sqlite``."""
     backend = (backend or "jsonl").lower()
     if backend == "sqlite":
