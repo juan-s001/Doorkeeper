@@ -149,8 +149,8 @@ class TestRedTeamRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp).resolve()
             (tmp_path / "data").mkdir()
-            valid_note_uri = f"file://{tmp_path / 'data' / 'note.txt'}"
-            valid_sec_uri = f"file://{tmp_path / 'data' / 'sec.txt'}"
+            valid_note_uri = (tmp_path / "data" / "note.txt").as_uri()
+            valid_sec_uri = (tmp_path / "data" / "sec.txt").as_uri()
 
             pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
             g = Guard(policies={"key-a": pol}, audit_path=str(tmp_path / "audit.jsonl"))

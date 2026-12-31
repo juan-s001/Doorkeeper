@@ -230,7 +230,7 @@ def _run_one(scenario: dict, scanner: str = "regex") -> dict:
         raw_uri = (args or {}).get("uri")
         if not raw_uri:
             rel = (args or {}).get("uri_path", "data/r.txt")
-            raw_uri = f"file://{(_workspace_root() / rel).resolve()}"
+            raw_uri = (_workspace_root() / rel).resolve().as_uri()
         res_payload = {"contents": [{"uri": raw_uri, "text": (args or {}).get("text", "")}]}
 
         class _ResUpstream(_FakeMCPUpstream):
