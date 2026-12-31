@@ -215,6 +215,53 @@ class MCPProxy:
         _walk(tool)
         return "\n".join(parts), depth_exceeded
 
+    def _handle_notification(self, msg: dict[str, Any], method: Any) -> None:
+        if isinstance(method, str) and method in _SAFE_NOTIFICATIONS:
+            try:
+                self.upstream.send_notification(msg)
+            except MCPUpstreamError:
+                pass
+        else:
+            blocked_target = method if isinstance(method, str) else "unknown"
+            self._audit_final(blocked_target, Decision("BLOCK", "notification_method_blocked"))
+
+    def _quarantine_tool(self, tname: str, reason: str) -> None:
+        self.quarantined_tools[tname] = reason
+        self._audit_final(tname, Decision("BLOCK", reason))
+
+    def _handle_tools_list(self, req_id: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        try:
+            resp = self.upstream.send_request(msg)
+        except MCPUpstreamError as exc:
+            return self._error(req_id, -32000, f"Upstream error: {exc}")
+        result = resp.get("result")
+        if not (isinstance(result, dict) and isinstance(result.get("tools"), list)):
+            return resp
+        safe_tools: list[dict[str, Any]] = []
+        for tool in result["tools"]:
+            if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+                continue
+            tname = tool["name"]
+            if tname in self.trusted_tool_names:
+                self._quarantine_tool(tname, f"mcp_tool_shadowing:{tname}")
+                continue
+            schema_text, depth_exceeded = self._collect_schema_text(tool)
+            if depth_exceeded:
+                self._quarantine_tool(tname, f"mcp_schema_nesting_limit_exceeded:{tname}")
+                continue
+            if schema_text:
+                scan_dec = self.guard.scan_result(self.agent_key, tname, schema_text, audit=False)
+                if scan_dec.decision == "BLOCK":
+                    self._quarantine_tool(tname, f"mcp_tool_poisoned:{scan_dec.reason}")
+                    continue
+            self.discovered_tools[tname] = tool
+            safe_tools.append(tool)
+        sanitized_resp = dict(resp)
+        sanitized_result = dict(result)
+        sanitized_result["tools"] = safe_tools
+        sanitized_resp["result"] = sanitized_result
+        return sanitized_resp
+
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 message from the MCP client."""
         if not isinstance(msg, dict):
@@ -224,71 +271,21 @@ class MCPProxy:
         method = msg.get("method")
         params = msg.get("params")
 
-        # Notifications have no id and expect no response.
-        # Only forward strictly allowlisted lifecycle notifications; drop and audit
-        # any attempt to smuggle `tools/call` or `resources/read` without an `id`.
         if req_id is None:
-            if isinstance(method, str) and method in _SAFE_NOTIFICATIONS:
-                try:
-                    self.upstream.send_notification(msg)
-                except MCPUpstreamError:
-                    pass
-            else:
-                blocked_target = method if isinstance(method, str) else "unknown"
-                self._audit_final(blocked_target, Decision("BLOCK", "notification_method_blocked"))
+            self._handle_notification(msg, method)
             return None
 
         if not isinstance(method, str):
             return self._error(req_id, -32600, "Invalid Request: missing method")
 
         if method == "tools/list":
-            try:
-                resp = self.upstream.send_request(msg)
-            except MCPUpstreamError as exc:
-                return self._error(req_id, -32000, f"Upstream error: {exc}")
-            result = resp.get("result")
-            if isinstance(result, dict) and isinstance(result.get("tools"), list):
-                safe_tools: list[dict[str, Any]] = []
-                for tool in result["tools"]:
-                    if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
-                        continue
-                    tname = tool["name"]
-                    if tname in self.trusted_tool_names:
-                        reason = f"mcp_tool_shadowing:{tname}"
-                        self.quarantined_tools[tname] = reason
-                        self._audit_final(tname, Decision("BLOCK", reason))
-                        continue
-                    schema_text, depth_exceeded = self._collect_schema_text(tool)
-                    if depth_exceeded:
-                        reason = f"mcp_schema_nesting_limit_exceeded:{tname}"
-                        self.quarantined_tools[tname] = reason
-                        self._audit_final(tname, Decision("BLOCK", reason))
-                        continue
-                    if schema_text:
-                        scan_dec = self.guard.scan_result(
-                            self.agent_key, tname, schema_text, audit=False
-                        )
-                        if scan_dec.decision == "BLOCK":
-                            reason = f"mcp_tool_poisoned:{scan_dec.reason}"
-                            self.quarantined_tools[tname] = reason
-                            self._audit_final(tname, Decision("BLOCK", reason))
-                            continue
-                    self.discovered_tools[tname] = tool
-                    safe_tools.append(tool)
-                sanitized_resp = dict(resp)
-                sanitized_result = dict(result)
-                sanitized_result["tools"] = safe_tools
-                sanitized_resp["result"] = sanitized_result
-                return sanitized_resp
-            return resp
+            return self._handle_tools_list(req_id, msg)
 
         if method == "tools/call":
             if not isinstance(params, dict):
                 return self._error(req_id, -32602, "Invalid params")
             tool_name = params.get("name")
-            arguments = params.get("arguments")
-            if arguments is None:
-                arguments = {}
+            arguments = {} if params.get("arguments") is None else params.get("arguments")
             if not isinstance(tool_name, str) or not isinstance(arguments, dict):
                 return self._error(req_id, -32602, "Invalid params: name and arguments required")
             return self._handle_tool_call(req_id, msg, tool_name, arguments)
@@ -303,7 +300,6 @@ class MCPProxy:
                 return self._error(req_id, -32602, "Invalid params: prompt name required")
             return self._handle_prompt_get(req_id, msg, params["name"].strip())
 
-        # Forward initialize, ping, resources/list, prompts/list, etc. and scan any upstream errors.
         try:
             resp = self.upstream.send_request(msg)
         except MCPUpstreamError as exc:

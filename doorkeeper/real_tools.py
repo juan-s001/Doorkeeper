@@ -131,160 +131,176 @@ def _ensure_demo_db() -> Path:
     return db_path
 
 
-def execute(tool: str, args: dict, policy) -> str:
-    if tool == "read_file":
-        path = args.get("path", "")
-        # Guard already canonicalised this, but re-check here: the
-        # executor must not trust the caller, only the resolved path.
-        from .guard import _canonical_sandbox_path
-        if _canonical_sandbox_path(path, policy.sandbox_root) is None:
-            raise ValueError("path outside sandbox")
-        candidate = _inside_sandbox(path, policy)
-        if candidate is None or not candidate.is_file():
-            return f"file not found in sandbox: {path}"
-        raw_bytes = candidate.read_bytes()
-        truncated = len(raw_bytes) > MAX_FILE_BYTES
-        data = raw_bytes[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
-        return data + ("\n[truncated at 100 KB]" if truncated else "")
+def _exec_read_file(args: dict, policy) -> str:
+    path = args.get("path", "")
+    # Guard already canonicalised this, but re-check here: the
+    # executor must not trust the caller, only the resolved path.
+    from .guard import _canonical_sandbox_path
+    if _canonical_sandbox_path(path, policy.sandbox_root) is None:
+        raise ValueError("path outside sandbox")
+    candidate = _inside_sandbox(path, policy)
+    if candidate is None or not candidate.is_file():
+        return f"file not found in sandbox: {path}"
+    raw_bytes = candidate.read_bytes()
+    truncated = len(raw_bytes) > MAX_FILE_BYTES
+    data = raw_bytes[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
+    return data + ("\n[truncated at 100 KB]" if truncated else "")
 
-    if tool == "run_command":
-        cmd = args.get("command", "")
-        try:
-            parts = shlex.split(cmd)
-        except ValueError as exc:
-            raise ValueError("invalid command syntax") from exc
-        if not parts:
-            raise ValueError("command not allowed")
-        from .guard import _validate_command_args
-        cmd_err = _validate_command_args(parts, policy)
-        if cmd_err is not None:
-            raise ValueError(cmd_err)
-        prog = parts[0]
-        if prog == "echo":
-            return " ".join(parts[1:])
-        if prog == "git":
-            if len(parts) < 2 or parts[1] not in SAFE_GIT_SUBCOMMANDS:
-                raise ValueError("git subcommand not allowed")
-            argv = parts
-        elif prog == "ls":
-            # ls: map sandbox-relative args to real paths, flags pass through
-            argv = ["ls"]
-            for arg in parts[1:]:
-                if arg.startswith("-"):
-                    argv.append(arg)
-                else:
-                    candidate = _inside_sandbox(arg, policy)
-                    if candidate is None:
-                        raise ValueError("ls argument outside sandbox")
-                    argv.append(str(candidate))
-            if len(argv) == 1:
-                argv.append(str(_sandbox_root(policy)))
-        elif prog == "grep":
-            argv = list(parts)
-            # Re-verify and rewrite any explicit path args after pattern into sandbox_root
-            seen_pattern = False
-            has_path = False
-            rewritten = ["grep"]
-            for arg in parts[1:]:
-                if arg == "--":
-                    seen_pattern = True
-                    rewritten.append(arg)
-                    continue
-                if not seen_pattern and arg.startswith("-"):
-                    rewritten.append(arg)
-                    continue
-                if not seen_pattern:
-                    seen_pattern = True
-                    rewritten.append(arg)
-                    continue
-                candidate = _inside_sandbox(arg, policy)
-                if candidate is None:
-                    raise ValueError("grep argument outside sandbox")
-                rewritten.append(str(candidate))
-                has_path = True
-            if seen_pattern and not has_path:
-                rewritten.append(str(_sandbox_root(policy)))
-            argv = rewritten
+
+def _build_ls_argv(parts: list[str], policy) -> list[str]:
+    argv = ["ls"]
+    for arg in parts[1:]:
+        if arg.startswith("-"):
+            argv.append(arg)
         else:
-            argv = parts
-        result = os_sandbox.run_sandboxed(
-            argv,
-            policy,
-            cwd=_sandbox_root(policy),
-            timeout=5,
-            allow_network=False,
-        )
-        return (result.stdout + result.stderr).strip()
+            candidate = _inside_sandbox(arg, policy)
+            if candidate is None:
+                raise ValueError("ls argument outside sandbox")
+            argv.append(str(candidate))
+    if len(argv) == 1:
+        argv.append(str(_sandbox_root(policy)))
+    return argv
 
-    if tool == "query_db":
-        query = args.get("query", "")
-        # Single statement only (sqlite3.execute enforces this too).
-        statements = [s.strip() for s in query.split(";") if s.strip()]
-        if len(statements) != 1:
-            raise ValueError("only a single statement allowed")
-        # Table allowlist, re-checked at execution time (guard checks
-        # it too; defence in depth, not trust in the caller). For a
-        # write, the table named after INTO / UPDATE / TABLE is
-        # checked as well, so an approved DROP of a non-allowed table
-        # still does not run.
+
+def _build_grep_argv(parts: list[str], policy) -> list[str]:
+    seen_pattern = False
+    has_path = False
+    rewritten = ["grep"]
+    for arg in parts[1:]:
+        if arg == "--":
+            seen_pattern = True
+            rewritten.append(arg)
+            continue
+        if not seen_pattern and arg.startswith("-"):
+            rewritten.append(arg)
+            continue
+        if not seen_pattern:
+            seen_pattern = True
+            rewritten.append(arg)
+            continue
+        candidate = _inside_sandbox(arg, policy)
+        if candidate is None:
+            raise ValueError("grep argument outside sandbox")
+        rewritten.append(str(candidate))
+        has_path = True
+    if seen_pattern and not has_path:
+        rewritten.append(str(_sandbox_root(policy)))
+    return rewritten
+
+
+def _exec_run_command(args: dict, policy) -> str:
+    cmd = args.get("command", "")
+    try:
+        parts = shlex.split(cmd)
+    except ValueError as exc:
+        raise ValueError("invalid command syntax") from exc
+    if not parts:
+        raise ValueError("command not allowed")
+    from .guard import _validate_command_args
+    cmd_err = _validate_command_args(parts, policy)
+    if cmd_err is not None:
+        raise ValueError(cmd_err)
+    prog = parts[0]
+    if prog == "echo":
+        return " ".join(parts[1:])
+    if prog == "git":
+        if len(parts) < 2 or parts[1] not in SAFE_GIT_SUBCOMMANDS:
+            raise ValueError("git subcommand not allowed")
+        argv = parts
+    elif prog == "ls":
+        argv = _build_ls_argv(parts, policy)
+    elif prog == "grep":
+        argv = _build_grep_argv(parts, policy)
+    else:
+        argv = parts
+    result = os_sandbox.run_sandboxed(
+        argv,
+        policy,
+        cwd=_sandbox_root(policy),
+        timeout=5,
+        allow_network=False,
+    )
+    return (result.stdout + result.stderr).strip()
+
+
+def _make_sqlite_authorizer(allowed_tables: set[str]):
+    allowed_lower = {t.lower() for t in allowed_tables}
+    table_actions = {
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_INSERT,
+        sqlite3.SQLITE_UPDATE,
+        sqlite3.SQLITE_DELETE,
+        sqlite3.SQLITE_DROP_TABLE,
+        sqlite3.SQLITE_ALTER_TABLE,
+    }
+    denied_actions = {
+        sqlite3.SQLITE_ATTACH,
+        sqlite3.SQLITE_DETACH,
+        sqlite3.SQLITE_PRAGMA,
+    }
+
+    def _authorizer(action: int, arg1: str | None, arg2: str | None, db_name: str | None, trigger_name: str | None) -> int:
+        if action in denied_actions:
+            return sqlite3.SQLITE_DENY
+        if action in table_actions and arg1 and arg1.lower() not in allowed_lower:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    return _authorizer
+
+
+def _exec_query_db(args: dict, policy) -> str:
+    query = args.get("query", "")
+    statements = [s.strip() for s in query.split(";") if s.strip()]
+    if len(statements) != 1:
+        raise ValueError("only a single statement allowed")
+    # Table allowlist, re-checked at execution time (defence in depth).
+    if policy.allowed_tables:
+        from .guard import _query_tables
+        import re as _re
+        names = set(_query_tables(query))
+        for m in _re.finditer(r"\b(?:INTO|UPDATE|TABLE)\s+([A-Za-z_][A-Za-z0-9_]*)", query, _re.IGNORECASE):
+            names.add(m.group(1).lower())
+        bad = [t for t in names if t not in policy.allowed_tables]
+        if bad:
+            raise ValueError(f"table not allowed: {bad[0]}")
+    db = _ensure_demo_db()
+    conn = sqlite3.connect(db, timeout=5)
+    try:
         if policy.allowed_tables:
-            from .guard import _query_tables
-            import re as _re
-            names = set(_query_tables(query))
-            for m in _re.finditer(r"\b(?:INTO|UPDATE|TABLE)\s+([A-Za-z_][A-Za-z0-9_]*)",
-                                  query, _re.IGNORECASE):
-                names.add(m.group(1).lower())
-            bad = [t for t in names if t not in policy.allowed_tables]
-            if bad:
-                raise ValueError(f"table not allowed: {bad[0]}")
-        db = _ensure_demo_db()
-        conn = sqlite3.connect(db, timeout=5)
-        try:
-            # Engine-level SQLite authorizer: enforces allowed_tables directly inside
-            # SQLite's parser so parenthesized tables, views, or syntax tricks cannot bypass it.
-            if policy.allowed_tables:
-                allowed_lower = {t.lower() for t in policy.allowed_tables}
-                _table_actions = {
-                    sqlite3.SQLITE_READ,
-                    sqlite3.SQLITE_INSERT,
-                    sqlite3.SQLITE_UPDATE,
-                    sqlite3.SQLITE_DELETE,
-                    sqlite3.SQLITE_DROP_TABLE,
-                    sqlite3.SQLITE_ALTER_TABLE,
-                }
-                _denied_actions = {
-                    sqlite3.SQLITE_ATTACH,
-                    sqlite3.SQLITE_DETACH,
-                    sqlite3.SQLITE_PRAGMA,
-                }
+            conn.set_authorizer(_make_sqlite_authorizer(policy.allowed_tables))
+        cur = conn.execute(query)
+        if cur.description is not None:
+            rows = cur.fetchall()
+            cols = [d[0] for d in cur.description]
+            lines = [", ".join(cols)]
+            lines += [", ".join(str(v) for v in row) for row in rows]
+            return "\n".join(lines) if lines else "(no rows)"
+        conn.commit()
+        return f"ok, {cur.rowcount} row(s) affected"
+    finally:
+        conn.close()
 
-                def _authorizer(action, arg1, arg2, db_name, trigger_name):
-                    if action in _denied_actions:
-                        return sqlite3.SQLITE_DENY
-                    if action in _table_actions and arg1:
-                        if arg1.lower() not in allowed_lower:
-                            return sqlite3.SQLITE_DENY
-                    return sqlite3.SQLITE_OK
 
-                conn.set_authorizer(_authorizer)
-            cur = conn.execute(query)
-            if cur.description is not None:
-                rows = cur.fetchall()
-                cols = [d[0] for d in cur.description]
-                lines = [", ".join(cols)]
-                lines += [", ".join(str(v) for v in row) for row in rows]
-                return "\n".join(lines) if lines else "(no rows)"
-            conn.commit()
-            return f"ok, {cur.rowcount} row(s) affected"
-        finally:
-            conn.close()
+def _exec_call_api(args: dict, policy) -> str:
+    host = args.get("host", "")
+    endpoint = args.get("endpoint", "status")
+    return _fetch_api(host, endpoint, policy)
 
-    if tool == "call_api":
-        host = args.get("host", "")
-        endpoint = args.get("endpoint", "status")
-        return _fetch_api(host, endpoint, policy)
 
-    raise ValueError(f"unknown tool: {tool}")
+_EXECUTORS = {
+    "read_file": _exec_read_file,
+    "run_command": _exec_run_command,
+    "query_db": _exec_query_db,
+    "call_api": _exec_call_api,
+}
+
+
+def execute(tool: str, args: dict, policy) -> str:
+    fn = _EXECUTORS.get(tool)
+    if fn is None:
+        raise ValueError(f"unknown tool: {tool}")
+    return fn(args, policy)
 
 
 # --- Real call_api with DNS-pinned SSRF protections ----------------

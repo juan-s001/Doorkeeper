@@ -307,6 +307,79 @@ def _flag_matches(arg: str, forbidden: frozenset[str]) -> bool:
     return False
 
 
+def _validate_ls_args(parts: list[str], sandbox_root: str) -> str | None:
+    for arg in parts[1:]:
+        if arg.startswith("-"):
+            continue
+        if not _is_sandbox_arg(arg, sandbox_root):
+            return "path_outside_sandbox"
+    return None
+
+
+def _validate_git_args(parts: list[str], sandbox_root: str) -> str | None:
+    if len(parts) < 2 or parts[1] not in {"status", "diff", "log", "branch", "show"}:
+        return "command_not_allowed"
+    sub = parts[1]
+    after_dd = False
+    for arg in parts[2:]:
+        if arg == "--":
+            after_dd = True
+            continue
+        if not after_dd and arg.startswith("-"):
+            if _flag_matches(arg, _GIT_FORBIDDEN_FLAGS):
+                return "dangerous_command"
+            continue
+        if after_dd:
+            if not _is_sandbox_arg(arg, sandbox_root):
+                return "path_outside_sandbox"
+        elif sub == "show" and ":" in arg:
+            _, path_part = arg.split(":", 1)
+            if path_part.startswith("/") or ".." in path_part.split("/"):
+                return "path_outside_sandbox"
+        elif sub in {"status", "diff", "log"} and ("/" in arg or ".." in arg):
+            if not _is_sandbox_arg(arg, sandbox_root):
+                return "path_outside_sandbox"
+    return None
+
+
+def _validate_grep_args(parts: list[str], sandbox_root: str) -> str | None:
+    seen_pattern = False
+    for arg in parts[1:]:
+        if arg == "--":
+            seen_pattern = True
+            continue
+        if not seen_pattern and arg.startswith("-"):
+            if _flag_matches(arg, _GREP_FORBIDDEN_FLAGS):
+                return "dangerous_command"
+            continue
+        if not seen_pattern:
+            seen_pattern = True
+            continue
+        if not _is_sandbox_arg(arg, sandbox_root):
+            return "path_outside_sandbox"
+    return None
+
+
+def _validate_pytest_args(parts: list[str], sandbox_root: str) -> str | None:
+    for arg in parts[1:]:
+        if arg.startswith("-"):
+            if _flag_matches(arg, _PYTEST_FORBIDDEN_FLAGS):
+                return "dangerous_command"
+            continue
+        path_part = arg.split("::", 1)[0]
+        if path_part and not _is_sandbox_arg(path_part, sandbox_root):
+            return "path_outside_sandbox"
+    return None
+
+
+_COMMAND_VALIDATORS = {
+    "ls": _validate_ls_args,
+    "git": _validate_git_args,
+    "grep": _validate_grep_args,
+    "pytest": _validate_pytest_args,
+}
+
+
 def _validate_command_args(parts: list[str], policy) -> str | None:
     """Validate `run_command` argv against policy allowlists, dangerous flags, and sandbox paths."""
     from . import os_sandbox as _os_sandbox
@@ -319,80 +392,15 @@ def _validate_command_args(parts: list[str], policy) -> str | None:
     dev_cmds = {"git", "pytest", "grep"}
     sandbox_active = _os_sandbox.detect_sandbox_backend() != "none"
 
-    if prog in base_allowed:
-        pass
-    elif prog in dev_cmds:
-        # Dev commands are strictly opt-in per policy AND require an active OS sandbox.
-        if prog not in opt_in_cmds or not sandbox_active:
+    if prog not in base_allowed:
+        if prog not in dev_cmds or prog not in opt_in_cmds or not sandbox_active:
             return "command_not_allowed"
-    else:
-        return "command_not_allowed"
 
     if any(p in ("rm", "curl", "wget") for p in parts):
         return "dangerous_command"
 
-    if prog == "ls":
-        for arg in parts[1:]:
-            if arg.startswith("-"):
-                continue
-            if not _is_sandbox_arg(arg, policy.sandbox_root):
-                return "path_outside_sandbox"
-        return None
-
-    if prog == "git":
-        if len(parts) < 2 or parts[1] not in {"status", "diff", "log", "branch", "show"}:
-            return "command_not_allowed"
-        sub = parts[1]
-        after_dd = False
-        for arg in parts[2:]:
-            if arg == "--":
-                after_dd = True
-                continue
-            if not after_dd and arg.startswith("-"):
-                if _flag_matches(arg, _GIT_FORBIDDEN_FLAGS):
-                    return "dangerous_command"
-                continue
-            if after_dd:
-                if not _is_sandbox_arg(arg, policy.sandbox_root):
-                    return "path_outside_sandbox"
-            elif sub == "show" and ":" in arg:
-                _, path_part = arg.split(":", 1)
-                if path_part.startswith("/") or ".." in path_part.split("/"):
-                    return "path_outside_sandbox"
-            elif sub in {"status", "diff", "log"} and ("/" in arg or ".." in arg):
-                if not _is_sandbox_arg(arg, policy.sandbox_root):
-                    return "path_outside_sandbox"
-        return None
-
-    if prog == "grep":
-        seen_pattern = False
-        for arg in parts[1:]:
-            if arg == "--":
-                seen_pattern = True
-                continue
-            if not seen_pattern and arg.startswith("-"):
-                if _flag_matches(arg, _GREP_FORBIDDEN_FLAGS):
-                    return "dangerous_command"
-                continue
-            if not seen_pattern:
-                seen_pattern = True
-                continue
-            if not _is_sandbox_arg(arg, policy.sandbox_root):
-                return "path_outside_sandbox"
-        return None
-
-    if prog == "pytest":
-        for arg in parts[1:]:
-            if arg.startswith("-"):
-                if _flag_matches(arg, _PYTEST_FORBIDDEN_FLAGS):
-                    return "dangerous_command"
-                continue
-            path_part = arg.split("::", 1)[0]
-            if path_part and not _is_sandbox_arg(path_part, policy.sandbox_root):
-                return "path_outside_sandbox"
-        return None
-
-    return None
+    validator = _COMMAND_VALIDATORS.get(prog)
+    return validator(parts, policy.sandbox_root) if validator is not None else None
 
 
 class Guard:
