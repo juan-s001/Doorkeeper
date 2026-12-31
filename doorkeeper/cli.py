@@ -137,6 +137,66 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return int(eval_main(eval_argv) or 0)
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    from .doctor import format_doctor_report, run_doctor
+
+    report = run_doctor(policy_path=args.policy, audit_path=args.audit)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_doctor_report(report))
+    return 0 if report["ok"] else 2
+
+
+def _cmd_policy_lint(args: argparse.Namespace) -> int:
+    from .policy_tools import lint_policy_file
+
+    errors = lint_policy_file(args.policy)
+    if errors:
+        for err in errors:
+            print(err, file=sys.stderr)
+        return 2
+    print(f"OK: {args.policy}")
+    return 0
+
+
+def _cmd_policy_diff(args: argparse.Namespace) -> int:
+    from .policy_tools import diff_policy_files
+
+    result = diff_policy_files(args.old_policy, args.new_policy)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        if not result["changes"]:
+            print("No policy differences.")
+        for c in result["changes"]:
+            prefix = "WIDENING" if c["widening"] else "CHANGE  "
+            print(f"[{prefix}] {c['agent_id']} {c['field']}: {c['detail']}")
+    if result["has_widening"] and not args.allow_widening:
+        return 1
+    return 0
+
+
+def _cmd_audit_verify(args: argparse.Namespace) -> int:
+    from .audit import AuditLog, SqliteAuditLog
+
+    p = Path(args.audit)
+    if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        ok = SqliteAuditLog(p).verify()
+    else:
+        ok = AuditLog(p).verify(all_segments=args.all_segments)
+    print("OK" if ok else "FAILED")
+    return 0 if ok else 2
+
+
+def _cmd_audit_export(args: argparse.Namespace) -> int:
+    from .audit import export_audit
+
+    out = export_audit(args.audit, fmt=args.format, since=args.since, all_segments=True)
+    sys.stdout.write(out)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
 
@@ -213,6 +273,36 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--scanner", choices=["regex", "classifier"], default="regex")
     p_eval.add_argument("--no-write", action="store_true", help="Do not write latest.{json,md} report files.")
     p_eval.set_defaults(func=_cmd_eval)
+
+    p_doc = sub.add_parser("doctor", help="Check policy validity, OS sandbox, AUDIT_HMAC_KEY, and audit integrity.")
+    p_doc.add_argument("--policy", help="Path to policies.json to validate.")
+    p_doc.add_argument("--audit", help="Path to audit.jsonl or audit.db to check mode and chain integrity.")
+    p_doc.add_argument("--json", action="store_true", help="Emit JSON report.")
+    p_doc.set_defaults(func=_cmd_doctor)
+
+    p_pol = sub.add_parser("policy", help="Lint or diff Doorkeeper policy files.")
+    pol_sub = p_pol.add_subparsers(dest="policy_subcommand", required=True)
+    p_lint = pol_sub.add_parser("lint", help="Validate a policies.json file.")
+    p_lint.add_argument("policy", help="Path to policies.json.")
+    p_lint.set_defaults(func=_cmd_policy_lint)
+    p_diff = pol_sub.add_parser("diff", help="Diff two policy files and flag privilege widenings.")
+    p_diff.add_argument("old_policy", help="Baseline policies.json.")
+    p_diff.add_argument("new_policy", help="Candidate policies.json.")
+    p_diff.add_argument("--allow-widening", action="store_true", help="Exit 0 even when widenings are detected.")
+    p_diff.add_argument("--json", action="store_true", help="Emit JSON diff report.")
+    p_diff.set_defaults(func=_cmd_policy_diff)
+
+    p_audit = sub.add_parser("audit", help="Verify or export Doorkeeper audit logs.")
+    audit_sub = p_audit.add_subparsers(dest="audit_subcommand", required=True)
+    p_av = audit_sub.add_parser("verify", help="Verify audit log hash chain (and HMAC if configured).")
+    p_av.add_argument("--audit", required=True, help="Path to audit.jsonl or audit.db.")
+    p_av.add_argument("--all-segments", action="store_true", help="Verify rotated JSONL segments in order.")
+    p_av.set_defaults(func=_cmd_audit_verify)
+    p_ae = audit_sub.add_parser("export", help="Export audit log records as JSONL or CSV.")
+    p_ae.add_argument("--audit", required=True, help="Path to audit.jsonl or audit.db.")
+    p_ae.add_argument("--format", choices=["jsonl", "csv"], default="jsonl", help="Output format.")
+    p_ae.add_argument("--since", help="Only include records with ISO timestamp >= value.")
+    p_ae.set_defaults(func=_cmd_audit_export)
 
     parsed = parser.parse_args(argv_list)
     return int(parsed.func(parsed))

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/juan-s001/Doorkeeper/blob/main/doorkeeper/policy_schema.json",
+  "title": "Doorkeeper Policies",
+  "description": "Schema for Doorkeeper policies.json (supports either a top-level array or an object with a 'policies' array).",
+  "oneOf": [
+    {
+      "type": "array",
+      "items": { "$ref": "#/$defs/agentPolicy" }
+    },
+    {
+      "type": "object",
+      "required": ["policies"],
+      "properties": {
+        "version": { "type": "string" },
+        "policies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/agentPolicy" }
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "toolRule": {
+      "type": "object",
+      "properties": {
+        "path_args": { "type": "array", "items": { "type": "string" } },
+        "url_args": { "type": "array", "items": { "type": "string" } },
+        "sql_args": { "type": "array", "items": { "type": "string" } },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "allowed_keys": { "type": "array", "items": { "type": "string" } },
+        "patterns": { "type": "object", "additionalProperties": { "type": "string" } },
+        "approval_patterns": { "type": "object", "additionalProperties": { "type": "string" } },
+        "requires_approval": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "agentPolicy": {
+      "type": "object",
+      "required": ["agent_id"],
+      "anyOf": [
+        { "required": ["key"] },
+        { "required": ["key_hash"] }
+      ],
+      "properties": {
+        "agent_id": { "type": "string", "minLength": 1 },
+        "key": { "type": "string", "minLength": 1 },
+        "key_hash": { "type": "string", "minLength": 1 },
+        "allowed_tools": { "type": "array", "items": { "type": "string" } },
+        "rate_limit_per_minute": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "requires_approval_for_high_risk": { "type": "boolean" },
+        "allowed_hosts": { "type": "array", "items": { "type": "string" } },
+        "sandbox_root": { "type": "string", "minLength": 1 },
+        "allowed_tables": { "type": "array", "items": { "type": "string" } },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "expires_at": { "type": ["number", "null"] },
+        "expires_in_minutes": { "type": "number" },
+        "allowed_commands": { "type": "array", "items": { "type": "string" } },
+        "tool_rules": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/toolRule" }
+        },
+        "tool_policies": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/toolRule" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -25,10 +25,13 @@ Unkeyed hash chains can be recomputed wholesale by anyone who can write
 the file, so **set ``AUDIT_HMAC_KEY`` (or pass ``hmac_key=...``) in
 production** to authenticate every record with HMAC-SHA256.
 """
+import csv
 import hashlib
 import hmac
+import io
 import json
 import os
+import re
 import sqlite3
 import threading
 from collections import Counter
@@ -42,6 +45,21 @@ def _canonical_json(obj: dict) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
 
+def _resolve_hmac_keys(
+    hmac_key: str | None = None,
+    hmac_keys: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    if hmac_keys is not None:
+        return [k for k in hmac_keys if k]
+    if hmac_key is not None:
+        return [hmac_key] if hmac_key else []
+    raw_multi = os.environ.get("AUDIT_HMAC_KEYS", "").strip()
+    if raw_multi:
+        return [k.strip() for k in raw_multi.split(",") if k.strip()]
+    single = os.environ.get("AUDIT_HMAC_KEY", "").strip()
+    return [single] if single else []
+
+
 def _compute_entry_hash(prev_hash: str, payload: dict, hmac_key: str | None = None) -> str:
     body = f"{prev_hash}:{_canonical_json(payload)}".encode("utf-8")
     if hmac_key:
@@ -49,12 +67,48 @@ def _compute_entry_hash(prev_hash: str, payload: dict, hmac_key: str | None = No
     return hashlib.sha256(body).hexdigest()
 
 
-class AuditLog:
-    """Tamper-evident hash-chained JSONL audit log. Default sink."""
+def _matches_any_key(prev_hash: str, payload: dict, entry_hash: str, keys: list[str]) -> bool:
+    if not keys:
+        return hmac.compare_digest(entry_hash, _compute_entry_hash(prev_hash, payload, None))
+    return any(
+        hmac.compare_digest(entry_hash, _compute_entry_hash(prev_hash, payload, k))
+        for k in keys
+    )
 
-    def __init__(self, path="audit.jsonl", hmac_key: str | None = None) -> None:
+
+def _segment_paths(base_path: Path) -> list[Path]:
+    """Return rotated segments in chronological order, followed by active base_path if present."""
+    stem = base_path.stem
+    suffix = base_path.suffix
+    pat = re.compile(rf"^{re.escape(stem)}\.(\d+){re.escape(suffix)}$")
+    rotated: list[tuple[int, Path]] = []
+    if base_path.parent.exists():
+        for child in base_path.parent.iterdir():
+            m = pat.match(child.name)
+            if m:
+                rotated.append((int(m.group(1)), child))
+    rotated.sort(key=lambda pair: pair[0])
+    paths = [p for _idx, p in rotated]
+    if base_path.exists():
+        paths.append(base_path)
+    return paths
+
+
+class AuditLog:
+    """Tamper-evident hash-chained JSONL audit log with optional rotation and dual-key HMAC."""
+
+    def __init__(
+        self,
+        path="audit.jsonl",
+        hmac_key: str | None = None,
+        *,
+        hmac_keys: list[str] | tuple[str, ...] | None = None,
+        max_bytes: int | None = None,
+    ) -> None:
         self.path = Path(path)
-        self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
+        self.hmac_keys = _resolve_hmac_keys(hmac_key=hmac_key, hmac_keys=hmac_keys)
+        self.hmac_key = self.hmac_keys[0] if self.hmac_keys else None
+        self.max_bytes = max_bytes
         self._lock = threading.Lock()
         self._last_hash = self._read_last_hash()
 
@@ -75,8 +129,43 @@ class AuditLog:
             pass
         return last
 
+    def list_segments(self) -> list[Path]:
+        return _segment_paths(self.path)
+
+    def _rotate_locked(self) -> None:
+        existing = [p for p in _segment_paths(self.path) if p != self.path]
+        next_idx = 1
+        pat = re.compile(rf"^{re.escape(self.path.stem)}\.(\d+){re.escape(self.path.suffix)}$")
+        for seg in existing:
+            m = pat.match(seg.name)
+            if m:
+                next_idx = max(next_idx, int(m.group(1)) + 1)
+        rotated_path = self.path.parent / f"{self.path.stem}.{next_idx:04d}{self.path.suffix}"
+        prev_segment_last_hash = self._last_hash
+        self.path.replace(rotated_path)
+        self._last_hash = prev_segment_last_hash
+        rot_payload = {
+            "event": "audit_rotation",
+            "prev_segment": rotated_path.name,
+            "prev_segment_last_hash": prev_segment_last_hash,
+            "ts": datetime.now(timezone.utc).isoformat(),
+        }
+        entry_hash = _compute_entry_hash(prev_segment_last_hash, rot_payload, self.hmac_key)
+        entry = dict(rot_payload)
+        entry["prev_hash"] = prev_segment_last_hash
+        entry["entry_hash"] = entry_hash
+        fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+            f.flush()
+        self._last_hash = entry_hash
+
     def append(self, record: dict) -> None:
         with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.max_bytes is not None and self.max_bytes > 0 and self.path.exists():
+                if self.path.stat().st_size >= self.max_bytes:
+                    self._rotate_locked()
             payload = dict(record)
             payload.pop("prev_hash", None)
             payload.pop("entry_hash", None)
@@ -85,20 +174,16 @@ class AuditLog:
             entry = dict(payload)
             entry["prev_hash"] = prev_hash
             entry["entry_hash"] = entry_hash
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, sort_keys=True) + "\n")
                 f.flush()
             self._last_hash = entry_hash
 
-    def verify(self) -> bool:
-        """Verify SHA-256 hash chain (and HMAC if configured) across all lines."""
-        with self._lock:
-            if not self.path.exists():
-                return True
-            expected_prev = _GENESIS_HASH
-            with self.path.open("r", encoding="utf-8") as fh:
+    def _verify_paths(self, paths: list[Path]) -> bool:
+        expected_prev = _GENESIS_HASH
+        for path in paths:
+            with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
                     stripped = line.strip()
                     if not stripped:
@@ -114,11 +199,22 @@ class AuditLog:
                     if prev_hash != expected_prev or not isinstance(entry_hash, str):
                         return False
                     payload = {k: v for k, v in rec.items() if k not in ("prev_hash", "entry_hash")}
-                    computed = _compute_entry_hash(expected_prev, payload, self.hmac_key)
-                    if not hmac.compare_digest(entry_hash, computed):
+                    if not _matches_any_key(expected_prev, payload, entry_hash, self.hmac_keys):
                         return False
                     expected_prev = entry_hash
-            return True
+        return True
+
+    def verify(self, *, all_segments: bool = False) -> bool:
+        """Verify SHA-256 hash chain (and HMAC keys if configured)."""
+        with self._lock:
+            if all_segments:
+                paths = _segment_paths(self.path)
+                if not paths:
+                    return True
+                return self._verify_paths(paths)
+            if not self.path.exists():
+                return True
+            return self._verify_paths([self.path])
 
     def stats(self) -> dict:
         counts = Counter()
@@ -254,3 +350,63 @@ def make_audit_sink(backend: str, path: str) -> AuditLog | SqliteAuditLog:
     if backend == "jsonl":
         return AuditLog(path)
     raise ValueError(f"unknown audit backend: {backend!r} (want 'jsonl' or 'sqlite')")
+
+
+def export_audit(
+    path: str | Path,
+    *,
+    fmt: str = "jsonl",
+    since: str | None = None,
+    all_segments: bool = True,
+) -> str:
+    """Export audit records (JSONL segments or SQLite) as 'jsonl' or 'csv'."""
+    p = Path(path)
+    records: list[dict] = []
+    if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        conn = sqlite3.connect(p, timeout=5.0)
+        try:
+            rows = conn.execute(
+                "SELECT created_at, agent, tool, decision, reason, prev_hash, entry_hash "
+                "FROM audit ORDER BY id ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        for created_at, agent, tool, decision, reason, prev_hash, entry_hash in rows:
+            records.append({
+                "ts": created_at,
+                "agent": agent,
+                "tool": tool,
+                "decision": decision,
+                "reason": reason,
+                "prev_hash": prev_hash,
+                "entry_hash": entry_hash,
+            })
+    else:
+        paths = _segment_paths(p) if all_segments else ([p] if p.exists() else [])
+        for seg in paths:
+            with seg.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    rec = json.loads(stripped)
+                    if isinstance(rec, dict):
+                        records.append(rec)
+
+    if since:
+        records = [r for r in records if str(r.get("ts") or r.get("created_at") or "") >= since]
+
+    if fmt == "jsonl":
+        return "\n".join(json.dumps(r, sort_keys=True) for r in records) + ("\n" if records else "")
+    if fmt == "csv":
+        fieldnames = ["ts", "agent", "tool", "decision", "reason", "event", "prev_hash", "entry_hash"]
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        for r in records:
+            row = dict(r)
+            if "ts" not in row and "created_at" in row:
+                row["ts"] = row["created_at"]
+            writer.writerow(row)
+        return buf.getvalue()
+    raise ValueError(f"unsupported export format: {fmt!r} (want 'jsonl' or 'csv')")

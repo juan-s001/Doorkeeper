@@ -43,5 +43,5 @@ Issues = "https://github.com/juan-s001/Doorkeeper/issues"
 packages = ["doorkeeper", "doorkeeper.integrations", "eval"]
 
 [tool.setuptools.package-data]
-doorkeeper = ["admin.html"]
+doorkeeper = ["admin.html", "policy_schema.json"]
 eval = ["scenarios/*.json"]

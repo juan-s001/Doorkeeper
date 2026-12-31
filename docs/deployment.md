@@ -55,3 +55,20 @@ docker exec doorkeeper python3 -c \
 ```
 
 Note: on Linux hosts, ensure the mounted `./state` directory is writable by container user `doorkeeper` (`uid 999`). The audit file itself is created with mode `0600` (`-rw-------`).
+
+## Team Deployment & Audit Operations
+
+- **Shared policy repo:** Store `policies.json` in a dedicated Git repository and gate PRs with:
+  ```sh
+  doorkeeper policy lint policies.json
+  doorkeeper policy diff main/policies.json pr/policies.json
+  ```
+  `policy diff` exits `1` on any privilege widening (`allowed_tools`, `allowed_hosts`, `rate_limit_per_minute` increase, `requires_approval: true -> false`, `sandbox_root` change) unless `--allow-widening` is passed.
+- **Readiness check:** Run `doorkeeper doctor --policy policies.json --audit /app/state/audit.jsonl` (or `--json` for CI/monitoring) before rollout.
+- **Dual-key `AUDIT_HMAC_KEYS` rotation:** Set `AUDIT_HMAC_KEYS="<new_key>,<old_key>"` during the overlap window (signs new entries with `<new_key>`, verifies historical entries against either key). Once rotated segments signed by `<old_key>` are archived, drop `<old_key>`.
+- **Verification & export across rotated segments:**
+  ```sh
+  doorkeeper audit verify --audit /app/state/audit.jsonl --all-segments
+  doorkeeper audit export --audit /app/state/audit.jsonl --format jsonl --since 2026-12-01T00:00:00Z
+  doorkeeper audit export --audit /app/state/audit.jsonl --format csv > audit.csv
+  ```
