@@ -32,8 +32,8 @@ class TestOSSandbox(unittest.TestCase):
             self.assertIn("(deny network*)", profile)
             self.assertIn(".ssh", profile)
             self.assertIn(".aws", profile)
-            self.assertIn(str(sb_root.resolve()), profile)
-            self.assertIn(str(tmp_dir.resolve()), profile)
+            self.assertIn(os_sandbox._sb_escape(str(sb_root.resolve())), profile)
+            self.assertIn(os_sandbox._sb_escape(str(tmp_dir.resolve())), profile)
 
     def test_seatbelt_profile_allows_network_when_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,6 +150,7 @@ class TestOSSandbox(unittest.TestCase):
             self.assertEqual(insns[6][3], 10)  # AF_INET6
         self.assertIsNone(os_sandbox._build_block_inet_seccomp_bpf("unknown-arch"))
 
+    @unittest.skipIf(os.name != "posix", "POSIX resource module required")
     def test_linux_landlock_masks_dir_bits_for_files(self):
         import ctypes
         import stat

@@ -351,31 +351,32 @@ class TestAntigravityHook(unittest.TestCase):
             )
             self.assertEqual(blocked_cmd["decision"], "deny")
 
-            # Run the installed plugin script end-to-end via subprocess.
-            plugin_dir = REPO_ROOT / "antigravity-plugin"
-            script = plugin_dir / "scripts" / "pre_tool_use.sh"
-            env = dict(os.environ)
-            env["PLUGIN_DATA"] = tmp
-            env["DOORKEEPER_HOOK_MODE"] = "guard"
-            proc = subprocess.run(
-                [str(script)],
-                cwd=str(plugin_dir),
-                env=env,
-                input=json.dumps(
-                    {
-                        "conversationId": "subproc-1",
-                        "hookEventName": "PreToolUse",
-                        "toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": "ls data"}},
-                    }
-                ),
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            out = json.loads(proc.stdout)
-            self.assertEqual(out["decision"], "ask")
-            self.assertTrue((Path(tmp) / "audit.jsonl").exists())
+            # Run the installed plugin script end-to-end via subprocess (POSIX shell script).
+            if os.name != "nt":
+                plugin_dir = REPO_ROOT / "antigravity-plugin"
+                script = plugin_dir / "scripts" / "pre_tool_use.sh"
+                env = dict(os.environ)
+                env["PLUGIN_DATA"] = tmp
+                env["DOORKEEPER_HOOK_MODE"] = "guard"
+                proc = subprocess.run(
+                    [str(script)],
+                    cwd=str(plugin_dir),
+                    env=env,
+                    input=json.dumps(
+                        {
+                            "conversationId": "subproc-1",
+                            "hookEventName": "PreToolUse",
+                            "toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": "ls data"}},
+                        }
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = json.loads(proc.stdout)
+                self.assertEqual(out["decision"], "ask")
+                self.assertTrue((Path(tmp) / "audit.jsonl").exists())
 
 
 class TestGuardImprovements(unittest.TestCase):

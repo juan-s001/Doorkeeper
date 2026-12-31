@@ -489,9 +489,14 @@ class MCPProxy:
             if "\x00" in raw_path or not raw_path.startswith("/"):
                 self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
+            if os.name == "nt":
+                from urllib.request import url2pathname
+                fs_path = url2pathname(parsed_uri.path)
+            else:
+                fs_path = raw_path
             sandbox_root = (_workspace_root() / policy.sandbox_root).resolve()
             try:
-                candidate = Path(raw_path).resolve()
+                candidate = Path(fs_path).resolve()
             except (OSError, ValueError):
                 self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")

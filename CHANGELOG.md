@@ -3,6 +3,21 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.5] — 2026-12-31
+
+### Added
+
+- **`doorkeeper doctor`** (`doorkeeper/doctor.py`): validates `policies.json`, probes OS sandbox enforceability, checks `AUDIT_HMAC_KEY`, verifies audit log mode `0600` & chain integrity, and flags expired/expiring keys (`--json` supported).
+- **Policy Schema, Lint & Diff** (`doorkeeper/policy_schema.json`, `doorkeeper/policy_tools.py`): draft 2020-12 JSON Schema, `doorkeeper policy lint`, and `doorkeeper policy diff` (exits `1` on privilege widening unless `--allow-widening`).
+- **Audit Rotation, Dual-Key HMAC & Export** (`doorkeeper/audit.py`): optional `max_bytes` segmented rotation, cross-segment `verify(all_segments=True)`, dual-key `hmac_keys` / `AUDIT_HMAC_KEYS` overlap for key rotation, `doorkeeper audit verify --all-segments`, and `doorkeeper audit export --format jsonl|csv`.
+- **CI Drift & Matrix Hardening**: added `scripts/check_version.py`, `scripts/check_benchmarks.py`, `docker-smoke`, `test-windows`, and Python `3.13` to `ci.yml` + hardware metadata in `eval/perf_bench.py`.
+- **Docs**: synced `docs/BENCHMARKS.md` to `218/218`, added Team Deployment & key-rotation docs in `docs/deployment.md`, and documented Windows degraded mode in `README.md`.
+
+### Fixed
+
+- Handled Windows drive-letter `file:///C:/...` URIs with `urllib.request.url2pathname` in `MCPProxy._handle_resource_read` to prevent false `path_traversal` blocks on Windows.
+- Made `test_audit.py`, `test_hardening.py`, `test_os_sandbox.py`, and `test_gemini_antigravity.py` cleanly portable to Windows (`test-windows` is now blocking in CI).
+
 ## [0.4.4] — 2026-12-31
 
 ### Security & Hardening

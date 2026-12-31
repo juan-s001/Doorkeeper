@@ -102,8 +102,9 @@ class TestWave1Hardening(unittest.TestCase):
             path = Path(tmp) / "policies.json"
             pol = Policy("a", "secret-key-1", {"read_file"}, sandbox_root="data/")
             save_policies({"secret-key-1": pol}, path)
-            mode = stat.S_IMODE(path.stat().st_mode)
-            self.assertEqual(mode, 0o600)
+            if os.name == "posix":
+                mode = stat.S_IMODE(path.stat().st_mode)
+                self.assertEqual(mode, 0o600)
 
     def test_resources_read_requires_explicit_permission_and_known_scheme(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +150,7 @@ class TestWave2Hardening(unittest.TestCase):
             try:
                 profile = os_sandbox.generate_seatbelt_profile(sb, tmp_dir, allow_network=False)
                 self.assertNotIn(f'(allow file-read* (subpath "{ws}"))', profile)
-                self.assertIn(str(sb), profile)
+                self.assertIn(os_sandbox._sb_escape(str(sb)), profile)
             finally:
                 if old_env is None:
                     os.environ.pop("DOORKEEPER_ROOT", None)
@@ -212,7 +213,8 @@ class TestWave3Hardening(unittest.TestCase):
             )
             dec = g.handle("super-secret-agent-key", "query_db", {"query": "DROP TABLE findings"})
             self.assertEqual(dec.decision, "NEEDS_APPROVAL")
-            self.assertEqual(stat.S_IMODE(app_path.stat().st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(app_path.stat().st_mode), 0o600)
             raw = app_path.read_text()
             self.assertNotIn("super-secret-agent-key", raw)
             parsed = json.loads(raw)

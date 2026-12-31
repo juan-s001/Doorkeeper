@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import unittest
@@ -56,7 +57,8 @@ class TestAuditSinks(unittest.TestCase):
             log = AuditLog(p, hmac_key="test-hmac-secret")
             log.append({"agent": "a", "tool": "read_file", "decision": "ALLOW", "reason": "ok"})
             log.append({"agent": "a", "tool": "query_db", "decision": "BLOCK", "reason": "table_not_allowed"})
-            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
             self.assertTrue(log.verify())
             # Wrong HMAC key fails verification
             self.assertFalse(AuditLog(p, hmac_key="wrong").verify())
