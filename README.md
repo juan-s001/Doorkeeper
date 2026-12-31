@@ -10,7 +10,7 @@ Zero external dependencies (`Python 3.10+` standard library only). Model-agnosti
 
 **Docs:** [Installation](docs/installation.md) · [Wrap an MCP server](#wrap-any-mcp-server-in-one-command) · [HTTP Quickstart](#http-server-quickstart) · [How to use](docs/usage.md) · [Configuration](docs/configuration.md) · [Templates](docs/templates.md) · [Examples](docs/examples.md) · [Benchmarks](docs/BENCHMARKS.md) · [Roadmap](docs/ROADMAP.md) · [Admin UI](docs/admin-ui.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Multi-agent](docs/multi-agent.md) · [FAQ](docs/faq.md)
 
-![Doorkeeper demo](https://raw.githubusercontent.com/juan-s001/Doorkeeper/v0.3.1/docs/demo.gif)
+![Doorkeeper demo](https://raw.githubusercontent.com/juan-s001/Doorkeeper/main/docs/demo.gif)
 
 ## Wrap any MCP server in one command
 
@@ -162,8 +162,9 @@ Demo agents (demo keys only — rotate before exposing outside localhost; see [S
 
 ## Learn more
 
-- [Benchmarks](docs/BENCHMARKS.md) — v0.2 211-scenario evaluation breakdown + live `MCPProxy` P50/P95/P99 latency
+- [Benchmarks](docs/BENCHMARKS.md) — v0.2 218-scenario evaluation breakdown + live `MCPProxy` P50/P95/P99 latency
 - [Roadmap](docs/ROADMAP.md) — P0/P1/P2 roadmap, success criteria, and tracked issues
+- [Changelog](CHANGELOG.md) — what's new in 0.4.x and full release history
 - [How to use](docs/usage.md) — MCP proxy, HTTP server, Python library, and `/admin` UI
 - [Configuration](docs/configuration.md) — environment variables, `ToolRule` policies, and `REQUIRE_OS_SANDBOX`
 - [Policy templates](docs/templates.md) — built-in agent and MCP server templates
@@ -171,7 +172,8 @@ Demo agents (demo keys only — rotate before exposing outside localhost; see [S
 - [Multi-agent isolation](docs/multi-agent.md) — 3-agent centralized policy config and tests
 - [CVE-2026-136998 & GHSA-9fqx-7xv3-gj58](docs/cve-2026-136998.md) — real-world vulnerability eval cases
 - [Hardened Docker deployment](docs/deployment.md) — non-root, read-only rootfs, and persistent audit config
-- [Security](docs/security.md) — pentest results and deployment checklist
+- [Security](SECURITY.md) — vulnerability reporting policy, [pentest results](docs/security.md), and deployment checklist
+- [Contributing](CONTRIBUTING.md) — local setup, test suite, and PR guidelines
 - [Limitations and roadmap](docs/limitations-and-roadmap.md) — current limitations and planned work
 
 Design and architecture details: [docs/DESIGN.md](docs/DESIGN.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/templates-reference.md](docs/templates-reference.md), [docs/USE_CASES.md](docs/USE_CASES.md), and [docs/PENTEST.md](docs/PENTEST.md).

@@ -29,6 +29,7 @@ import errno
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,13 @@ _LANDLOCK_RW_ACCESS = (
     | _LANDLOCK_ACCESS_FS_REMOVE_FILE
     | _LANDLOCK_ACCESS_FS_MAKE_DIR
     | _LANDLOCK_ACCESS_FS_MAKE_REG
+)
+# Non-directory inodes (e.g. /etc/ld.so.cache, /dev/null, /dev/urandom) reject
+# directory-only rights (READ_DIR, REMOVE_*, MAKE_*) with EINVAL in landlock_add_rule.
+_LANDLOCK_FILE_ACCESS_MASK = (
+    _LANDLOCK_ACCESS_FS_EXECUTE
+    | _LANDLOCK_ACCESS_FS_WRITE_FILE
+    | _LANDLOCK_ACCESS_FS_READ_FILE
 )
 
 _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
@@ -427,7 +435,9 @@ def _make_linux_preexec(
                             raise OSError(exc.errno or errno.EACCES, f"cannot open sandbox rw path {p}") from exc
                         continue
                     try:
-                        rule = _LandlockPathBeneathAttr(allowed_access=access, parent_fd=fd)
+                        is_dir = stat.S_ISDIR(os.fstat(fd).st_mode)
+                        effective_access = access if is_dir else (access & _LANDLOCK_FILE_ACCESS_MASK)
+                        rule = _LandlockPathBeneathAttr(allowed_access=effective_access, parent_fd=fd)
                         rc = libc.syscall(
                             _SYS_LANDLOCK_ADD_RULE,
                             ctypes.c_int(ruleset_fd),

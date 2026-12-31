@@ -17,7 +17,7 @@ jobs:
           python-version: "3.12"
       - name: Run unit, MCP proxy, and OS sandbox tests
         run: python3 -m unittest tests/test_*.py -v
-      - name: Run v0.2 adversarial evaluation suite (211 scenarios, strict invariants)
+      - name: Run v0.2 adversarial evaluation suite (218 scenarios, strict invariants)
         run: python3 -m doorkeeper eval --strict
       - name: Run classifier comparative evaluation (report mode)
         run: python3 -m eval.runner --scanner classifier --no-write

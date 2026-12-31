@@ -150,6 +150,75 @@ class TestOSSandbox(unittest.TestCase):
             self.assertEqual(insns[6][3], 10)  # AF_INET6
         self.assertIsNone(os_sandbox._build_block_inet_seccomp_bpf("unknown-arch"))
 
+    def test_linux_landlock_masks_dir_bits_for_files(self):
+        import ctypes
+        import stat
+        import tempfile
+        from types import SimpleNamespace
+
+        recorded: list[tuple[int, int]] = []
+
+        class _FakeLibc:
+            def prctl(self, *args):
+                return 0
+
+            def syscall(self, nr, *args):
+                if nr == os_sandbox._SYS_LANDLOCK_CREATE_RULESET:
+                    return 99
+                if nr == os_sandbox._SYS_LANDLOCK_ADD_RULE:
+                    # args[2] is ctypes.byref(_LandlockPathBeneathAttr)
+                    attr = args[2]._obj
+                    recorded.append((attr.parent_fd, attr.allowed_access))
+                    return 0
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sb"
+            tmp_d = Path(tmp) / "tmp"
+            root.mkdir()
+            tmp_d.mkdir()
+            f_path = Path(tmp) / "file.txt"
+            f_path.write_text("ok", encoding="utf-8")
+
+            fd_modes = {
+                10: stat.S_IFDIR | 0o755,
+                11: stat.S_IFREG | 0o644,
+            }
+            next_fd = {"/usr": 10, "/etc/ld.so.cache": 11}
+
+            def fake_exists(p):
+                return p in next_fd or p in (str(root.resolve()), str(tmp_d.resolve()))
+
+            def fake_open(p, flags):
+                return next_fd.get(p, 10)
+
+            def fake_fstat(fd):
+                return SimpleNamespace(st_mode=fd_modes.get(fd, stat.S_IFDIR | 0o755))
+
+            with (
+                mock.patch("resource.setrlimit"),
+                mock.patch.object(os_sandbox, "_probe_landlock_abi", return_value=4),
+                mock.patch.object(os_sandbox, "_install_linux_network_seccomp", return_value=True),
+                mock.patch.object(ctypes, "CDLL", return_value=_FakeLibc()),
+                mock.patch("os.path.exists", side_effect=fake_exists),
+                mock.patch("os.open", side_effect=fake_open),
+                mock.patch("os.fstat", side_effect=fake_fstat),
+                mock.patch("os.close"),
+            ):
+                preexec = os_sandbox._make_linux_preexec(
+                    root, tmp_d, apply_landlock=True, allow_network=False
+                )
+                preexec()
+
+        file_rules = [acc for fd, acc in recorded if fd == 11]
+        dir_rules = [acc for fd, acc in recorded if fd == 10]
+        self.assertTrue(file_rules, "expected Landlock rule for non-directory path")
+        self.assertTrue(dir_rules, "expected Landlock rule for directory path")
+        for acc in file_rules:
+            self.assertEqual(acc & os_sandbox._LANDLOCK_ACCESS_FS_READ_DIR, 0)
+            self.assertNotEqual(acc & os_sandbox._LANDLOCK_ACCESS_FS_READ_FILE, 0)
+        self.assertNotEqual(dir_rules[0] & os_sandbox._LANDLOCK_ACCESS_FS_READ_DIR, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
