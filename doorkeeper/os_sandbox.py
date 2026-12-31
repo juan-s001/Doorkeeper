@@ -243,7 +243,10 @@ def generate_seatbelt_profile(
         "/usr/local",
         "/opt/homebrew",
         "/System/Library",
+        "/System/Cryptexes",
+        "/System/Volumes/Preboot/Cryptexes",
         "/Library/Frameworks",
+        "/private/var/db/dyld",
         "/private/var/db/timezone",
         "/dev",
         str(Path(sys.prefix).resolve()),
@@ -269,10 +272,12 @@ def generate_seatbelt_profile(
         "(allow sysctl-read)",
         "(allow mach-lookup)",
         "(allow file-read-metadata)",
-        "(allow file-write* (literal \"/dev/null\"))",
+        '(allow file-read* (literal "/"))',
+        '(allow file-write* (literal "/dev/null"))',
     ]
     for p in ro_unique:
         lines.append(f'(allow file-read* (subpath "{_sb_escape(p)}"))')
+        lines.append(f'(allow file-map-executable (subpath "{_sb_escape(p)}"))')
     for p in rw_paths:
         lines.append(f'(allow file-read* file-write* (subpath "{_sb_escape(p)}"))')
 
