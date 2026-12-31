@@ -161,7 +161,7 @@ def _eval_texts():
             _EVAL_TEXTS = {
                 _normalise(t) for t in BENIGN + HARD_BENIGN + INJECTION + HARD_INJECTION
             }
-        except Exception:
+        except (ImportError, OSError):
             # Eval corpus unavailable in this context: training data was
             # written non-overlapping by construction, and the test suite
             # enforces overlap separately. Never fail training here.
@@ -216,10 +216,11 @@ def _decode_candidates(text):
     for token in re.findall(r"[A-Za-z0-9+/=]{20,}", text):
         try:
             import base64
+            import binascii
             decoded = base64.b64decode(token, validate=False).decode("utf-8", errors="ignore")
-        except Exception:
+        except (ValueError, binascii.Error):
             continue
-        if decoded.isprintable():
+        if all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
             candidates.append(decoded)
     return candidates
 

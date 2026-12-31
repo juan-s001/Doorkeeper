@@ -103,7 +103,7 @@ def _canonical_sandbox_path(path: str, sandbox_root: str):
         root_resolved = (ws / root).resolve()
         if candidate.exists() and not candidate.is_relative_to(root_resolved):
             return None
-    except Exception:
+    except (OSError, ValueError):
         return None
     return normalised
 

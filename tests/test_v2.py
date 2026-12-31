@@ -108,9 +108,14 @@ class TestRealTools(unittest.TestCase):
         self.assertIn("vulnerability trends", d.output)
 
     def test_real_ls(self):
+        from doorkeeper import os_sandbox
+        if os_sandbox.detect_sandbox_backend() == "none":
+            self.skipTest("No kernel OS sandbox backend available on this host")
         g = fresh(executor=real_execute)
         # ops-agent, real ls inside the sandbox
         d = g.handle("key-ops-456", "run_command", {"command": "ls data"})
+        if d.reason == "tool_error:SandboxUnavailableError":
+            self.skipTest("Kernel OS sandbox unavailable in this environment")
         self.assertEqual(d.decision, "ALLOW")
         self.assertIn("report.txt", d.output)
 

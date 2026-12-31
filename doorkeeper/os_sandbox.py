@@ -295,7 +295,7 @@ def _probe_seatbelt() -> bool:
             timeout=3,
         )
         return res.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -311,7 +311,7 @@ def _probe_landlock_abi() -> int:
             ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION),
         )
         return max(0, int(abi))
-    except Exception:
+    except (OSError, AttributeError, ValueError):
         return 0
 
 

@@ -1,4 +1,5 @@
 import base64
+import binascii
 import re
 import unicodedata
 
@@ -221,7 +222,7 @@ def _is_injection(text: str) -> str | None:
     for token in re.findall(r"[A-Za-z0-9+/=]{20,}", text):
         try:
             decoded = base64.b64decode(token, validate=False).decode("utf-8", errors="ignore")
-        except Exception:
+        except (ValueError, binascii.Error):
             continue
         if not all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
             continue

@@ -15,6 +15,7 @@ returning to the client.
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import os
 import re
@@ -122,7 +123,7 @@ class MCPUpstreamProcess:
                 if self._proc.stderr is not None:
                     try:
                         stderr_preview = self._proc.stderr.read()[:300].strip()
-                    except Exception:
+                    except OSError:
                         stderr_preview = ""
                 detail = f": {stderr_preview}" if stderr_preview else ""
                 raise MCPUpstreamError(f"upstream MCP server closed stdout unexpectedly{detail}")
@@ -339,7 +340,7 @@ class MCPProxy:
                 if k == "blob" and isinstance(v, str):
                     try:
                         decoded_blob = base64.b64decode(v).decode("utf-8", errors="ignore")
-                    except Exception:
+                    except (ValueError, binascii.Error):
                         decoded_blob = ""
                     if decoded_blob:
                         scan_dec = self.guard.scan_result(
@@ -491,7 +492,7 @@ class MCPProxy:
             sandbox_root = (_workspace_root() / policy.sandbox_root).resolve()
             try:
                 candidate = Path(raw_path).resolve()
-            except Exception:
+            except (OSError, ValueError):
                 self._audit_final(tool_name, Decision("BLOCK", "path_traversal"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (path_traversal)")
             if not candidate.is_relative_to(sandbox_root):
