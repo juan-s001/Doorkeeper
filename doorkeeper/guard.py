@@ -99,8 +99,19 @@ def _canonical_sandbox_path(path: str, sandbox_root: str) -> str | None:
     try:
         from .real_tools import _workspace_root
         ws = _workspace_root()
-        candidate = (ws / normalised).resolve()
+        raw = ws / normalised
+        candidate = raw.resolve()
         root_resolved = (ws / root).resolve()
+        if raw.is_symlink():
+            try:
+                link_target = Path(os.readlink(raw))
+                if link_target.is_absolute() or str(link_target).startswith(("/", "\\")):
+                    return None
+                resolved_target = (raw.parent / link_target).resolve()
+                if not resolved_target.is_relative_to(root_resolved):
+                    return None
+            except OSError:
+                return None
         if candidate.exists() and not candidate.is_relative_to(root_resolved):
             return None
     except (OSError, ValueError):
