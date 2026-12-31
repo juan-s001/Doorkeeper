@@ -1,0 +1,110 @@
+{
+  "metadata": {
+    "python": "3.12.16",
+    "os": "Linux x86_64",
+    "os_release": "6.18.65",
+    "machine": "x86_64",
+    "cpu_model": "x86_64",
+    "cpu_count": 4,
+    "iterations": 1000,
+    "generated_at_utc": "2026-12-31T23:23:54Z"
+  },
+  "benchmarks": [
+    {
+      "name": "Baseline (unguarded tools.execute)",
+      "iterations": 1000,
+      "p50_us": 2.25,
+      "p95_us": 2.35,
+      "p99_us": 4.85,
+      "mean_us": 2.4,
+      "throughput_rps": 146625.9,
+      "cpu_seconds": 0.0068,
+      "peak_alloc_kb": 32.2,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config A: Basic Enforcement (validate, audit_allow=False)",
+      "iterations": 1000,
+      "p50_us": 1326.89,
+      "p95_us": 1492.69,
+      "p99_us": 1675.31,
+      "mean_us": 1345.61,
+      "throughput_rps": 739.8,
+      "cpu_seconds": 1.3464,
+      "peak_alloc_kb": 98.04,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config B: Full Request Inspection (validate + rate/SQL/path/host + in-mem audit)",
+      "iterations": 1000,
+      "p50_us": 249.76,
+      "p95_us": 1474.51,
+      "p99_us": 1733.61,
+      "mean_us": 583.8,
+      "throughput_rps": 1697.1,
+      "cpu_seconds": 0.5864,
+      "peak_alloc_kb": 196.03,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config C (regex): Full Pipeline (handle + regex scan + JSONL AuditLog)",
+      "iterations": 1000,
+      "p50_us": 2116.8,
+      "p95_us": 2501.96,
+      "p99_us": 3237.64,
+      "mean_us": 2176.69,
+      "throughput_rps": 457.9,
+      "cpu_seconds": 2.154,
+      "peak_alloc_kb": 102.3,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Config C (classifier): Full Pipeline (handle + NB classifier + JSONL AuditLog)",
+      "iterations": 1000,
+      "p50_us": 2733.31,
+      "p95_us": 3129.52,
+      "p99_us": 3858.24,
+      "mean_us": 2792.0,
+      "throughput_rps": 357.2,
+      "cpu_seconds": 2.77,
+      "peak_alloc_kb": 102.49,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Live MCP Baseline (Unguarded stdio tools/call round-trip)",
+      "iterations": 300,
+      "p50_us": 191.98,
+      "p95_us": 267.65,
+      "p99_us": 425.59,
+      "mean_us": 208.44,
+      "throughput_rps": 4697.6,
+      "cpu_seconds": 0.0467,
+      "peak_alloc_kb": 15.64,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Live MCPProxy (Regex + OS Sandbox [none])",
+      "iterations": 300,
+      "p50_us": 4103.22,
+      "p95_us": 4311.52,
+      "p99_us": 4568.5,
+      "mean_us": 4125.33,
+      "throughput_rps": 242.0,
+      "cpu_seconds": 1.1798,
+      "peak_alloc_kb": 46.56,
+      "error_rate": 0.0
+    },
+    {
+      "name": "Live MCPProxy (Classifier + OS Sandbox [none])",
+      "iterations": 300,
+      "p50_us": 3702.21,
+      "p95_us": 4539.36,
+      "p99_us": 5285.36,
+      "mean_us": 3817.22,
+      "throughput_rps": 261.5,
+      "cpu_seconds": 1.0745,
+      "peak_alloc_kb": 43.15,
+      "error_rate": 0.0
+    }
+  ]
+}

@@ -3,6 +3,18 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.6] — 2026-12-31
+
+### Security & Red-Team
+
+- **Pentest v2 (`docs/PENTEST-v2.md`, `pentest/pentest_v2.py`)**: 24 executable cases covering post-Oct-24 surfaces (MCP proxy poisoning/shadowing/notifications/`resources/read`, symlink escapes, Seatbelt/seccomp, env scrubbing, SSRF, secret redaction, HMAC/rotated/dual-key audit, approvals, policy widening) — **24/24 HELD** after fixing `V2-15`.
+- **Fixed `V2-15` (Medium) — RFC 6598 CGNAT (`100.64.0.0/10`) SSRF bypass**: added `not ip.is_global` check in `real_tools._is_non_public_ip()` (Python 3.12's `is_private` returned `False` for `100.64.0.1`).
+
+### Evaluation & CI Gates
+
+- **Performance regression gate** (`eval/check_perf.py`, `eval/results/perf_baseline.json`): enforces absolute P95 ceiling and relative regression check vs baseline on matching OS/arch in `security-evaluation.yml`.
+- **100-case held-out corpus** (`eval/heldout/corpus.json`, `eval/heldout_eval.py`): report-mode split publishing honest precision/recall warts (`regex`: `61.0%`, `FP=0/50`, `FN=39/50`; `classifier`: `71.0%`, `FP=22/50`, `FN=7/50`).
+
 ## [0.4.5] — 2026-12-31
 
 ### Added

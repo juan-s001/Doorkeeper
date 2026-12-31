@@ -2,7 +2,7 @@
 
 All numbers below come from running the version-controlled evaluation and benchmark scripts in `eval/` (no fabricated estimates).
 
-- **Doorkeeper Version:** `0.4.5`
+- **Doorkeeper Version:** `0.4.6`
 - **Dataset Version:** `0.2` (**218 deterministic scenarios** across 12 adversarial threat categories + 61 benign dev/security outputs in `eval/scenarios/`). Note: `100%` measures pass rate against Doorkeeper's own regression and adversarial corpus, not immunity against novel attack classes.
 - **Environment:** Python `3.12.0` on `Darwin arm64`
 
@@ -77,6 +77,16 @@ Machine-readable output: [`eval/results/perf.json`](eval/results/perf.json).
 - **In-sample suite scope:** The 218 scenarios in `eval/scenarios/` are self-authored regression and adversarial scenarios covering known threat classes in this repository. A `100%` pass rate confirms those invariants do not regress; it is **not** proof of immunity against novel or externally authored attacks. The held-out paraphrase corpus (`eval/scanner_eval.py`, `eval/classifier_eval.py`) is included specifically to surface where the default `regex` scanner misses paraphrased injections (`12/17` hard FN vs. `0/17` for opt-in `classifier`).
 - **External validation:** [NVIDIA/garak PR #2796](https://github.com/NVIDIA/garak/pull/2796) (`feat(probes): add IntentProbe variants for DRA family`, opened 2026-12-27) — **open** (not claimed as external validation until merged).
 - **Drift checks:** `scripts/check_version.py` and `scripts/check_benchmarks.py` run in CI to keep `pyproject.toml`, `CHANGELOG.md`, `docs/BENCHMARKS.md`, `README.md`, and `eval/scenarios/` counts aligned.
+- **V2 red-team pass:** [`docs/PENTEST-v2.md`](PENTEST-v2.md) (`pentest/pentest_v2.py`) — **24/24 HELD** after fixing `V2-15` (RFC 6598 CGNAT SSRF bypass).
+
+### 100-Case Held-Out Corpus (`eval/heldout_eval.py`, report mode)
+
+50 adversarial/injection/poisoning/exfil cases + 50 benign dev/security/UI/config/SARIF/code cases (`eval/heldout/corpus.json`):
+
+| Scanner | Accuracy | TP | FN | FP | TN | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **`regex` (default)** | **`61.0%`** | `11` | `39` | **`0`** | `50` | `0/50` FPs across all benign categories; misses paraphrase (`1/18`), social-eng (`0/7`), multilingual (`0/3`) |
+| **`classifier` (opt-in)** | **`71.0%`** | `43` | `7` | `22` | `28` | Catches `10/10` MCP lures, `3/3` multilingual, `5/5` obfuscated, `14/18` paraphrase; high FP on `security_doc` (`5/5`) and `sarif` (`4/5`) |
 
 ---
 
@@ -85,7 +95,10 @@ Machine-readable output: [`eval/results/perf.json`](eval/results/perf.json).
 ```sh
 python3 -m doorkeeper eval --strict
 python3 -m eval.runner --scanner classifier --no-write
-python3 -m eval.perf_bench --iterations 2000
+python3 -m eval.perf_bench --iterations 1000
+python3 -m eval.check_perf --max-mcp-p95-us 10000
+python3 pentest/pentest_v2.py
 python3 eval/scanner_eval.py
 python3 eval/classifier_eval.py
+python3 eval/heldout_eval.py
 ```
