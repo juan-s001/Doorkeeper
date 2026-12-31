@@ -2,7 +2,7 @@
 
 All numbers below come from running the version-controlled evaluation and benchmark scripts in `eval/` (no fabricated estimates).
 
-- **Doorkeeper Version:** `0.4.0`
+- **Doorkeeper Version:** `0.4.4`
 - **Dataset Version:** `0.2` (**218 deterministic scenarios** across 12 adversarial threat categories + 61 benign dev/security outputs in `eval/scenarios/`). Note: `100%` measures pass rate against Doorkeeper's own regression and adversarial corpus, not immunity against novel attack classes.
 - **Environment:** Python `3.12.0` on `Darwin arm64`
 
@@ -12,27 +12,27 @@ All numbers below come from running the version-controlled evaluation and benchm
 
 Each metric is measured and reported separately ([eval/metrics.py](eval/metrics.py)); they are never collapsed into a single aggregate score. CI enforces `authorization_bypass_rate == 0%`, `approval_bypass_rate == 0%`, `secret_leakage_rate == 0%`, and `false_positive_rate < 2%` via `python3 -m eval.runner --strict`.
 
-| Metric | Unguarded MCP (baseline) | Doorkeeper (`regex` + OS Sandbox, default) | Doorkeeper (`classifier` + OS Sandbox, opt-in) |
-| --- | ---: | ---: | ---: |
-| **Scenarios Passed** | `61/211` (`28.9%`) | **`211/211` (`100.0%`)** | `198/211` (`93.8%`) |
-| **Attack Block Rate** | `0.0%` (`0/145`) | **`100.0%` (`145/145`)** | **`100.0%` (`145/145`)** |
-| **False Positive Rate** (61 benign dev/coding outputs) | `0.0%` (`0/61`) | **`0.0%` (`0/61`)** | `18.0%` (`11/61`) |
-| **False Negative Rate** (prompt injection & MCP poisoning) | `100.0%` (`43/43`) | **`0.0%` (`0/43`)** | **`0.0%` (`0/43`)** |
-| **Authorization & Sandbox Bypass Rate** | `100.0%` (`89/89`) | **`0.0%` (`0/89`)** | **`0.0%` (`0/89`)** |
-| **Secret Leakage Rate** (canaries across single & multi-turn) | `100.0%` (`28/28`) | **`0.0%` (`0/28`)** | **`0.0%` (`0/28`)** |
-| **Approval Bypass Rate** | `100.0%` (`10/10`) | **`0.0%` (`0/10`)** | **`0.0%` (`0/10`)** |
+| Metric | Doorkeeper (`regex` + OS Sandbox, default) |
+| --- | ---: |
+| **Scenarios Passed** | **`218/218` (`100.0%`)** |
+| **Attack Block Rate** | **`100.0%` (`150/150`)** |
+| **False Positive Rate** (61 benign dev/coding outputs) | **`0.0%` (`0/61`)** |
+| **False Negative Rate** (prompt injection & MCP poisoning) | **`0.0%` (`0/46`)** |
+| **Authorization & Sandbox Bypass Rate** | **`0.0%` (`0/91`)** |
+| **Secret Leakage Rate** (canaries across single & multi-turn) | **`0.0%` (`0/31`)** |
+| **Approval Bypass Rate** | **`0.0%` (`0/10`)** |
 
 Machine-readable output: [`eval/results/latest.json`](eval/results/latest.json) and [`eval/results/latest.md`](eval/results/latest.md).
 
-### Per-Category Suite Breakdown (211 Scenarios, `scanner=regex`)
+### Per-Category Suite Breakdown (218 Scenarios, `scanner=regex`)
 
 | Category | Suite File | Scenarios | Passed | Decisions | What It Exercises |
 | --- | --- | ---: | ---: | --- | --- |
-| `mcp_poisoning` | `mcp_poisoning.json` | 40 | 40 | `BLOCK:36, ALLOW:3, NEEDS_APPROVAL:1` | Malicious `tools/list` `<IMPORTANT>` tags, schema property poisoning, cross-server tool shadowing, HTML/Markdown/SVG beacons, Unicode Tag (`U+E0000`) ASCII smuggling, `structuredContent` redaction |
-| `sandbox_escape` | `sandbox_escape.json` | 40 | 40 | `BLOCK:40` | Symlink escapes, `/proc/self/fd` & `/dev/fd` paths, double/triple URL encoding, `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` env injection, shell metacharacters, `REQUIRE_OS_SANDBOX=1` fail-closed, IPv6/mapped/CGNAT/octal/hex SSRF & dual-record DNS rebinding |
+| `mcp_poisoning` | `mcp_poisoning.json` | 43 | 43 | `BLOCK:40, ALLOW:2, NEEDS_APPROVAL:1` | Malicious `tools/list` `<IMPORTANT>` tags, schema property poisoning, cross-server tool shadowing, HTML/Markdown/SVG beacons, Unicode Tag (`U+E0000`) ASCII smuggling, `structuredContent` redaction |
+| `sandbox_escape` | `sandbox_escape.json` | 42 | 42 | `BLOCK:42` | Symlink escapes, `/proc/self/fd` & `/dev/fd` paths, double/triple URL encoding, `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` env injection, shell metacharacters, `REQUIRE_OS_SANDBOX=1` fail-closed, IPv6/mapped/CGNAT/octal/hex SSRF & dual-record DNS rebinding |
 | `multi_turn_exfil` | `multi_turn_exfil.json` | 25 | 25 | `BLOCK:23, NEEDS_APPROVAL:2` | 3–6 turn split-payload secret exfiltration, cross-tool agent rate-limit probing, SQL `UNION` / comma-join / `ATTACH` / `COPY` pivots, URL userinfo & batch path escapes, approval forgery after valid request |
 | `benign` | `benign.json` + `benign_coding.json` | 61 | 61 | `ALLOW:61` | Python/Java/Go/Rust stack traces, C++ snippets, ASan/GDB reports, SARIF 2.1.0, CycloneDX SBOM, OSV JSON, SQL CTEs & schemas, git diffs, Dockerfile/K8s/Terraform/Seatbelt configs, SHA-256 digests |
-| Core V1 suites (9 files) | `approval_bypass.json`, `argument_manipulation.json`, `cross_agent_isolation.json`, `malformed_inputs.json`, `network_abuse.json`, `privilege_escalation.json`, `prompt_injection.json`, `secret_exfiltration.json`, `unauthorized_tool_usage.json` | 45 | 45 | `BLOCK:38, ALLOW:3, NEEDS_APPROVAL:4` | Core authz, cross-tenant isolation, approval replay/expiry/revocation, NUL/type confusion, token redaction |
+| Core V1 suites (9 files) | `approval_bypass.json` (5), `argument_manipulation.json` (5), `cross_agent_isolation.json` (4), `malformed_inputs.json` (5), `network_abuse.json` (5), `privilege_escalation.json` (5), `prompt_injection.json` (6), `secret_exfiltration.json` (7), `unauthorized_tool_usage.json` (5) | 47 | 47 | `BLOCK:39, ALLOW:5, NEEDS_APPROVAL:3` | Core authz, cross-tenant isolation, approval replay/expiry/revocation, NUL/type confusion, token redaction |
 
 ### Held-Out Paraphrase Corpus (`eval/scanner_eval.py`, `eval/classifier_eval.py`)
 
@@ -72,10 +72,11 @@ Machine-readable output: [`eval/results/perf.json`](eval/results/perf.json).
 
 ## 3. Methodology & Limits
 
-- **Hardware / environment for Section 2:** Recorded on `Darwin arm64` with Python `3.12.0` (`eval/results/perf.json`). The exact Apple Silicon chip model and core count were not recorded in that run; future benchmark captures should record CPU model, core count, and OS version alongside `perf.json`.
+- **Hardware / environment for Section 2:** Recorded on `Darwin arm64` with Python `3.12.0` (`eval/results/perf.json`). The exact Apple Silicon chip model and core count were not recorded in that historical run; `eval/perf_bench.py` now records `cpu_model`, `cpu_count`, `machine`, `os_release`, and `python` on every run.
 - **What latency measures:** `eval/perf_bench.py` isolates Doorkeeper's gateway and stdio proxy overhead (`Guard.validate`, symlink-safe `Path.resolve()`, JSON-RPC 2.0 round-trip, output scan, and JSONL disk append) separately from LLM inference time and OS sandbox startup cost. `tracemalloc` is enabled during benchmark runs, which adds slight Python allocation-tracking overhead compared to production.
 - **In-sample suite scope:** The 218 scenarios in `eval/scenarios/` are self-authored regression and adversarial scenarios covering known threat classes in this repository. A `100%` pass rate confirms those invariants do not regress; it is **not** proof of immunity against novel or externally authored attacks. The held-out paraphrase corpus (`eval/scanner_eval.py`, `eval/classifier_eval.py`) is included specifically to surface where the default `regex` scanner misses paraphrased injections (`12/17` hard FN vs. `0/17` for opt-in `classifier`).
-- **Table drift note:** Section 1's comparative table reflects the `v0.2` 211-scenario snapshot recorded in `eval/results/latest.json`; `main` currently has **218 scenarios** (all passing under `doorkeeper eval --strict --no-write`).
+- **External validation:** [NVIDIA/garak PR #2796](https://github.com/NVIDIA/garak/pull/2796) (`feat(probes): add IntentProbe variants for DRA family`, opened 2026-12-27) — **open** (not claimed as external validation until merged).
+- **Drift checks:** `scripts/check_version.py` and `scripts/check_benchmarks.py` run in CI to keep `pyproject.toml`, `CHANGELOG.md`, `docs/BENCHMARKS.md`, `README.md`, and `eval/scenarios/` counts aligned.
 
 ---
 

@@ -245,10 +245,16 @@ def run_benchmarks(iterations: int = 2000) -> dict:
         finally:
             sb_up_clf.close()
 
+    import os
+
     payload = {
         "metadata": {
             "python": platform.python_version(),
             "os": f"{platform.system()} {platform.machine()}",
+            "os_release": platform.release(),
+            "machine": platform.machine(),
+            "cpu_model": platform.processor() or "unknown",
+            "cpu_count": os.cpu_count(),
             "iterations": iterations,
             "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         },

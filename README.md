@@ -175,6 +175,9 @@ Demo agents (demo keys only — rotate before exposing outside localhost; see [S
 - [Security](SECURITY.md) — vulnerability reporting policy, [pentest results](docs/security.md), and deployment checklist
 - [Contributing](CONTRIBUTING.md) — local setup, test suite, and PR guidelines
 - [Limitations and roadmap](docs/limitations-and-roadmap.md) — current limitations and planned work
+- External validation: [NVIDIA/garak PR #2796](https://github.com/NVIDIA/garak/pull/2796) (`IntentProbe` variants for DRA family, **open** — not claimed until merged)
+
+> **Platform support:** Linux (Landlock/seccomp) and macOS (Seatbelt) are tested with kernel OS sandboxing in CI on Python `3.10`–`3.13`. Windows runs in **degraded mode** (no native OS sandbox; fails closed when `REQUIRE_OS_SANDBOX=1`)—use WSL2 or Docker for kernel-enforced isolation.
 
 Design and architecture details: [docs/DESIGN.md](docs/DESIGN.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/templates-reference.md](docs/templates-reference.md), [docs/USE_CASES.md](docs/USE_CASES.md), and [docs/PENTEST.md](docs/PENTEST.md).
 
