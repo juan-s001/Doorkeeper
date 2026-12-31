@@ -92,7 +92,7 @@ jobs:
         run: python -m pytest tests/ -q
       - name: Print failing eval scenarios on failure
         if: failure()
-        run: python -c "from eval.runner import run_evaluation; p=run_evaluation(output_dir=None, scanner='regex'); [print(r['id'], r['expected'], '!=', r['actual'], r.get('reason')) for r in p['results'] if not r['passed']]"
+        run: python -c "from eval.runner import run_evaluation; p=run_evaluation(output_dir=None, scanner='regex'); [print(r) for r in p['results'] if not r.get('passed')]"
 
   docker-smoke:
     runs-on: ubuntu-latest
