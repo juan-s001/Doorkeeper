@@ -40,3 +40,16 @@ jobs:
           python3 -m venv /tmp/dk-wheel-test
           /tmp/dk-wheel-test/bin/pip install dist/*.whl
           (cd /tmp && /tmp/dk-wheel-test/bin/doorkeeper eval --strict --no-write)
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+      - name: Run tests (Seatbelt sandbox)
+        run: python -m pytest tests/ -q

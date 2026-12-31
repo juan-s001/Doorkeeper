@@ -3,6 +3,29 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.4] — 2026-12-31
+
+### Security & Hardening
+
+- Added SHA-256 / HMAC-SHA256 hash chaining (`AUDIT_HMAC_KEY`), `verify()`, mode `0600` permissions, streaming stats, and SQLite WAL mode to audit sinks.
+- Hashed agent keys at rest with constant-time lookup and persisted approvals without raw keys (mode `0600`).
+- Hardened HTTP server: required `Host` header, rejected chunked `Transfer-Encoding`, added per-IP rate limiting, socket timeouts, and `/admin/policies` redaction.
+- Hardened OS sandbox (dropped workspace RO grant, failed closed on Landlock/seccomp errors) and gated dev commands.
+- Hardened base64 scanning, `sandbox_root` validation, atomic `0600` policy writes, and MCP `resources/read`.
+
+### Fixed
+
+- Masked directory-only Landlock access rights on non-directory paths (`/etc/ld.so.cache`, `/dev/null`, `/dev/urandom`) so fail-closed `landlock_add_rule` does not return `EINVAL` on Linux.
+- Narrowed broad `except` blocks, fixed classifier base64 whitespace check, and decomposed core validator/proxy functions.
+- Expanded return type annotations across core modules (`58.9%` → `79.6%`).
+
+### CI & Docs
+
+- Added `fail-fast: false`, wheel smoke-test job, and `macos-latest` Seatbelt job to `ci.yml`; bumped GitHub Actions to `v7` (Node 24).
+- Added root `SECURITY.md` and `CONTRIBUTING.md`; synced `README.md` (`demo.gif` to `main`, `218` scenarios).
+- Added `Methodology & Limits` to `docs/BENCHMARKS.md` and live Docker `29.10.0` validation commands to `docs/deployment.md`.
+- Forwarded `AUDIT_HMAC_KEY` in `docker-compose.yml`.
+
 ## [0.4.3] — 2026-12-27
 
 ### Fixed

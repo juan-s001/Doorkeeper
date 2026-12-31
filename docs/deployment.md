@@ -16,4 +16,42 @@ Doorkeeper's HTTP server does not terminate TLS or implement SSO on its own. Bef
 1. **Set `ADMIN_KEY`** to a high-entropy secret (when `HOST=0.0.0.0` without `ADMIN_KEY`, `/admin/*` automatically returns `403`).
 2. **Terminate TLS at a reverse proxy** (Caddy, Nginx, Envoy) and restrict network ingress to trusted agent runners.
 3. **Replace demo keys** (`key-research-123`, `key-ops-456`) via `POLICIES_PATH`.
-4. **Validate in your target container runtime:** `docker` was not installed in the build environment where these manifests were authored, so verify `docker compose up --build` and `curl http://127.0.0.1:8080/health` in your Docker environment before treating a deployment as validated.
+4. **Set `AUDIT_HMAC_KEY`** so the persistent `0600` audit log uses HMAC-SHA256 authenticated hash chains (rather than unkeyed SHA-256).
+
+## Live Docker Validation (2026-12-31, Docker `29.10.0`)
+
+Verified on Linux (`x86_64`) with read-only rootfs, dropped capabilities, `no-new-privileges`, non-root user (`uid 999`), persistent volume, and keyed HMAC audit logging:
+
+```sh
+mkdir -p ./state && chmod 0777 ./state
+docker build -t doorkeeper:local .
+docker run -d --name doorkeeper \
+  --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -p 127.0.0.1:8080:8080 \
+  -v "$(pwd)/state:/app/state" \
+  -e AUDIT_HMAC_KEY="replace-with-random-secret" \
+  doorkeeper:local
+
+curl -fsS http://127.0.0.1:8080/health
+# {"status": "ok"}
+
+curl -fsS -X POST http://127.0.0.1:8080/tool \
+  -H "X-Agent-Key: key-research-123" \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"read_file","args":{"path":"data/report.txt"}}'
+# {"decision": "ALLOW", "reason": "ok", ...}
+
+curl -fsS -X POST http://127.0.0.1:8080/tool \
+  -H "X-Agent-Key: key-research-123" \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"run_command","args":{"command":"id"}}'
+# {"decision": "BLOCK", "reason": "tool_not_allowed", ...}
+
+# Verify persistent 0600 audit log and HMAC hash chain
+docker exec doorkeeper python3 -c \
+  "from doorkeeper.audit import AuditLog; print(AuditLog('/app/state/audit.jsonl', hmac_key='replace-with-random-secret').verify())"
+# True
+```
+
+Note: on Linux hosts, ensure the mounted `./state` directory is writable by container user `doorkeeper` (`uid 999`). The audit file itself is created with mode `0600` (`-rw-------`).

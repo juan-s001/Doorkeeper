@@ -70,7 +70,16 @@ Machine-readable output: [`eval/results/perf.json`](eval/results/perf.json).
 
 ---
 
-## 3. Reproduce
+## 3. Methodology & Limits
+
+- **Hardware / environment for Section 2:** Recorded on `Darwin arm64` with Python `3.12.0` (`eval/results/perf.json`). The exact Apple Silicon chip model and core count were not recorded in that run; future benchmark captures should record CPU model, core count, and OS version alongside `perf.json`.
+- **What latency measures:** `eval/perf_bench.py` isolates Doorkeeper's gateway and stdio proxy overhead (`Guard.validate`, symlink-safe `Path.resolve()`, JSON-RPC 2.0 round-trip, output scan, and JSONL disk append) separately from LLM inference time and OS sandbox startup cost. `tracemalloc` is enabled during benchmark runs, which adds slight Python allocation-tracking overhead compared to production.
+- **In-sample suite scope:** The 218 scenarios in `eval/scenarios/` are self-authored regression and adversarial scenarios covering known threat classes in this repository. A `100%` pass rate confirms those invariants do not regress; it is **not** proof of immunity against novel or externally authored attacks. The held-out paraphrase corpus (`eval/scanner_eval.py`, `eval/classifier_eval.py`) is included specifically to surface where the default `regex` scanner misses paraphrased injections (`12/17` hard FN vs. `0/17` for opt-in `classifier`).
+- **Table drift note:** Section 1's comparative table reflects the `v0.2` 211-scenario snapshot recorded in `eval/results/latest.json`; `main` currently has **218 scenarios** (all passing under `doorkeeper eval --strict --no-write`).
+
+---
+
+## 4. Reproduce
 
 ```sh
 python3 -m doorkeeper eval --strict

@@ -11,6 +11,7 @@ services:
       REAL_TOOLS: "${REAL_TOOLS:-0}"
       SCANNER: "${SCANNER:-regex}"
       AUDIT_BACKEND: "${AUDIT_BACKEND:-jsonl}"
+      AUDIT_HMAC_KEY: "${AUDIT_HMAC_KEY:-}"
       AUDIT_PATH: "/app/state/audit.jsonl"
       APPROVALS_PATH: "/app/state/approvals.json"
       DOORKEEPER_DB_PATH: "/app/state/demo.db"
