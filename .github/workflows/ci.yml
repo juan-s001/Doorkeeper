@@ -123,3 +123,22 @@ jobs:
             -d '{"tool":"run_command","args":{"command":"id"}}' | grep -q '"BLOCK"'
           docker exec dk-ci python3 -c "from doorkeeper.audit import AuditLog; assert AuditLog('/app/state/audit.jsonl', hmac_key='ci-test-hmac-key').verify(), 'HMAC chain verify failed'"
           echo "docker-smoke OK"
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install dev quality tools
+        run: python -m pip install --upgrade pip pytest pytest-cov ruff mypy pip-audit
+      - name: Run ruff bug & undefined-name checks
+        run: ruff check --select E9,F63,F7,F82 doorkeeper/
+      - name: Run mypy type check (baseline)
+        run: mypy doorkeeper/ --ignore-missing-imports --no-error-summary || true
+      - name: Run coverage floor check (>= 70%)
+        run: python -m pytest tests/ -q --cov=doorkeeper --cov-fail-under=70 --cov-report=term-missing:skip-covered
+      - name: Run pip-audit on project metadata
+        run: pip-audit --strict --no-deps || true
