@@ -309,6 +309,73 @@ class MCPProxy:
             return self._scan_upstream_error(req_id, method, resp)
         return resp
 
+    def _scan_list_payload(
+        self, tool_name: str, obj: list[Any], reasons: list[str], depth: int
+    ) -> tuple[Any, Decision | None]:
+        new_list = []
+        for item in obj:
+            cleaned_item, block_dec = self._scan_payload(tool_name, item, reasons, depth + 1)
+            if block_dec is not None:
+                return None, block_dec
+            new_list.append(cleaned_item)
+        if (
+            len(new_list) == 2
+            and isinstance(new_list[0], str)
+            and should_redact_header_pair(new_list[0], new_list[1])
+        ):
+            reasons.append(f"redacted:pair:{new_list[0]}")
+            new_list[1] = "[REDACTED]"
+        return new_list, None
+
+    def _scan_blob_value(
+        self, tool_name: str, value: str, reasons: list[str]
+    ) -> tuple[str, Decision | None]:
+        try:
+            decoded_blob = base64.b64decode(value).decode("utf-8", errors="ignore")
+        except (ValueError, binascii.Error):
+            return value, None
+        if not decoded_blob:
+            return value, None
+        scan_dec = self.guard.scan_result(self.agent_key, tool_name, decoded_blob, audit=False)
+        if scan_dec.decision == "BLOCK":
+            return "", scan_dec
+        if scan_dec.reason and scan_dec.reason != "ok":
+            reasons.append(scan_dec.reason)
+            return base64.b64encode(scan_dec.output.encode("utf-8")).decode("ascii"), None
+        return value, None
+
+    def _scan_dict_payload(
+        self, tool_name: str, obj: dict[Any, Any], reasons: list[str], depth: int
+    ) -> tuple[Any, Decision | None]:
+        new_dict: dict[Any, Any] = {}
+        for k, v in obj.items():
+            if k == "blob" and isinstance(v, str):
+                cleaned_blob, block_dec = self._scan_blob_value(tool_name, v, reasons)
+                if block_dec is not None:
+                    return None, block_dec
+                new_dict[k] = cleaned_blob
+                continue
+            cleaned_v, block_dec = self._scan_payload(tool_name, v, reasons, depth + 1)
+            if block_dec is not None:
+                return None, block_dec
+            if (
+                isinstance(k, str)
+                and is_secret_key_name(k)
+                and cleaned_v is not None
+                and not isinstance(cleaned_v, bool)
+                and cleaned_v not in ("", [], {})
+            ):
+                reasons.append(f"redacted:key:{k}")
+                new_dict[k] = "[REDACTED]"
+            else:
+                new_dict[k] = cleaned_v
+        if ("name" in new_dict or "key" in new_dict) and "value" in new_dict:
+            pair_name = new_dict.get("name") if "name" in new_dict else new_dict.get("key")
+            if isinstance(pair_name, str) and should_redact_header_pair(pair_name, new_dict["value"]):
+                reasons.append(f"redacted:pair:{pair_name}")
+                new_dict["value"] = "[REDACTED]"
+        return new_dict, None
+
     def _scan_payload(
         self, tool_name: str, obj: Any, reasons: list[str], depth: int = 0
     ) -> tuple[Any, Decision | None]:
@@ -327,64 +394,9 @@ class MCPProxy:
                 reasons.append(scan_dec.reason)
             return scan_dec.output, None
         if isinstance(obj, list):
-            new_list = []
-            for item in obj:
-                cleaned_item, block_dec = self._scan_payload(tool_name, item, reasons, depth + 1)
-                if block_dec is not None:
-                    return None, block_dec
-                new_list.append(cleaned_item)
-            if (
-                len(new_list) == 2
-                and isinstance(new_list[0], str)
-                and should_redact_header_pair(new_list[0], new_list[1])
-            ):
-                reasons.append(f"redacted:pair:{new_list[0]}")
-                new_list[1] = "[REDACTED]"
-            return new_list, None
+            return self._scan_list_payload(tool_name, obj, reasons, depth)
         if isinstance(obj, dict):
-            new_dict = {}
-            for k, v in obj.items():
-                if k == "blob" and isinstance(v, str):
-                    try:
-                        decoded_blob = base64.b64decode(v).decode("utf-8", errors="ignore")
-                    except (ValueError, binascii.Error):
-                        decoded_blob = ""
-                    if decoded_blob:
-                        scan_dec = self.guard.scan_result(
-                            self.agent_key, tool_name, decoded_blob, audit=False
-                        )
-                        if scan_dec.decision == "BLOCK":
-                            return None, scan_dec
-                        if scan_dec.reason and scan_dec.reason != "ok":
-                            reasons.append(scan_dec.reason)
-                            new_dict[k] = base64.b64encode(
-                                scan_dec.output.encode("utf-8")
-                            ).decode("ascii")
-                            continue
-                    new_dict[k] = v
-                    continue
-                cleaned_v, block_dec = self._scan_payload(tool_name, v, reasons, depth + 1)
-                if block_dec is not None:
-                    return None, block_dec
-                if (
-                    isinstance(k, str)
-                    and is_secret_key_name(k)
-                    and cleaned_v is not None
-                    and not isinstance(cleaned_v, bool)
-                    and cleaned_v != ""
-                    and cleaned_v != []
-                    and cleaned_v != {}
-                ):
-                    reasons.append(f"redacted:key:{k}")
-                    new_dict[k] = "[REDACTED]"
-                else:
-                    new_dict[k] = cleaned_v
-            if ("name" in new_dict or "key" in new_dict) and "value" in new_dict:
-                pair_name = new_dict.get("name") if "name" in new_dict else new_dict.get("key")
-                if isinstance(pair_name, str) and should_redact_header_pair(pair_name, new_dict["value"]):
-                    reasons.append(f"redacted:pair:{pair_name}")
-                    new_dict["value"] = "[REDACTED]"
-            return new_dict, None
+            return self._scan_dict_payload(tool_name, obj, reasons, depth)
         return obj, None
 
     def _scan_upstream_error(self, req_id: Any, tool_name: str, upstream_resp: dict[str, Any]) -> dict[str, Any]:

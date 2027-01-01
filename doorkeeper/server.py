@@ -248,68 +248,57 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"decision": d.decision, "reason": d.reason,
                               "output": d.output, "approval_id": d.approval_id})
 
-    def do_POST(self) -> None:
-        parsed = urlparse(self.path)
-        if parsed.path == "/admin/approvals/approve":
-            self._approval_action(approve=True)
-            return
-        if parsed.path == "/admin/approvals/reject":
-            self._approval_action(approve=False)
-            return
-        if parsed.path == "/admin/reload":
-            if not self._admin_ok():
-                self.send_response(403)
-                self.end_headers()
-                return
-            if not POLICIES_PATH or not Path(POLICIES_PATH).exists():
-                self._send_json(400, {"error": "no POLICIES_PATH file to reload"})
-                return
-            GUARD.load_policies_from_file(POLICIES_PATH)
-            self._send_json(200, {"reloaded": len(GUARD.policies)})
-            return
-        if parsed.path == "/admin/templates/apply":
-            if not self._admin_ok(require_json_ct=True):
-                self.send_response(403)
-                self.end_headers()
-                return
-            raw = self._read_body()
-            if raw is None:
-                return
-            try:
-                body = json.loads(raw or b"{}")
-                if not body.get("template") or not body.get("agent_id") or not body.get("key"):
-                    raise ValueError("template, agent_id and key are required")
-                policy = policy_from_template(
-                    body["template"], body["agent_id"], body["key"],
-                    tenant_id=body.get("tenant_id", "default"),
-                    expires_in_minutes=body.get("expires_in_minutes"))
-            except (json.JSONDecodeError, ValueError) as e:
-                self._send_json(400, {"error": str(e)})
-                return
-            GUARD.upsert_policy(policy)
-            self._send_json(200, policy.to_dict(redact_key_value=True))
-            return
-        if parsed.path == "/admin/policies":
-            if not self._admin_ok(require_json_ct=True):
-                self.send_response(403)
-                self.end_headers()
-                return
-            raw = self._read_body()
-            if raw is None:
-                return
-            try:
-                body = json.loads(raw or b"{}")
-                policy = Policy.from_dict(body)
-            except (json.JSONDecodeError, ValueError) as e:
-                self._send_json(400, {"error": str(e)})
-                return
-            GUARD.upsert_policy(policy)
-            self._send_json(200, policy.to_dict(redact_key_value=True))
-            return
-        if self.path != "/tool":
-            self.send_response(404)
+    def _post_admin_reload(self) -> None:
+        if not self._admin_ok():
+            self.send_response(403)
             self.end_headers()
             return
+        if not POLICIES_PATH or not Path(POLICIES_PATH).exists():
+            self._send_json(400, {"error": "no POLICIES_PATH file to reload"})
+            return
+        GUARD.load_policies_from_file(POLICIES_PATH)
+        self._send_json(200, {"reloaded": len(GUARD.policies)})
+
+    def _post_admin_apply_template(self) -> None:
+        if not self._admin_ok(require_json_ct=True):
+            self.send_response(403)
+            self.end_headers()
+            return
+        raw = self._read_body()
+        if raw is None:
+            return
+        try:
+            body = json.loads(raw or b"{}")
+            if not body.get("template") or not body.get("agent_id") or not body.get("key"):
+                raise ValueError("template, agent_id and key are required")
+            policy = policy_from_template(
+                body["template"], body["agent_id"], body["key"],
+                tenant_id=body.get("tenant_id", "default"),
+                expires_in_minutes=body.get("expires_in_minutes"))
+        except (json.JSONDecodeError, ValueError) as e:
+            self._send_json(400, {"error": str(e)})
+            return
+        GUARD.upsert_policy(policy)
+        self._send_json(200, policy.to_dict(redact_key_value=True))
+
+    def _post_admin_upsert_policy(self) -> None:
+        if not self._admin_ok(require_json_ct=True):
+            self.send_response(403)
+            self.end_headers()
+            return
+        raw = self._read_body()
+        if raw is None:
+            return
+        try:
+            body = json.loads(raw or b"{}")
+            policy = Policy.from_dict(body)
+        except (json.JSONDecodeError, ValueError) as e:
+            self._send_json(400, {"error": str(e)})
+            return
+        GUARD.upsert_policy(policy)
+        self._send_json(200, policy.to_dict(redact_key_value=True))
+
+    def _post_tool(self) -> None:
         client_ip = self.client_address[0] if self.client_address else "unknown"
         if not _IP_LIMITER.allow(client_ip, IP_RATE_LIMIT_PER_MINUTE):
             self._send_json(429, {"decision": "BLOCK", "reason": "rate_limit_exceeded",
@@ -344,6 +333,25 @@ class Handler(BaseHTTPRequestHandler):
             reason = "blocked"
         self._send_json(200, {"decision": d.decision, "reason": reason,
                               "output": d.output, "approval_id": d.approval_id})
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        routes = {
+            "/admin/approvals/approve": lambda: self._approval_action(approve=True),
+            "/admin/approvals/reject": lambda: self._approval_action(approve=False),
+            "/admin/reload": self._post_admin_reload,
+            "/admin/templates/apply": self._post_admin_apply_template,
+            "/admin/policies": self._post_admin_upsert_policy,
+        }
+        handler = routes.get(parsed.path)
+        if handler is not None:
+            handler()
+            return
+        if self.path != "/tool":
+            self.send_response(404)
+            self.end_headers()
+            return
+        self._post_tool()
 
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)

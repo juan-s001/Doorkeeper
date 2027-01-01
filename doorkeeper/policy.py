@@ -92,6 +92,61 @@ class ToolRule:
         return out
 
 
+def _compile_rule_regex(pat: str, context: str) -> None:
+    try:
+        re.compile(pat)
+    except re.error as exc:
+        raise ValueError(f"invalid regex in {context}: {exc}") from exc
+
+
+def _validate_regex_map(tool_name: str, field_name: str, mapping: object) -> dict[str, str]:
+    if not isinstance(mapping, dict):
+        raise ValueError(f"tool_rules[{tool_name!r}].{field_name} must be an object")
+    out: dict[str, str] = {}
+    for arg_key, pat in mapping.items():
+        if not isinstance(arg_key, str) or not isinstance(pat, str):
+            raise ValueError(f"tool_rules[{tool_name!r}].{field_name} entries must be strings")
+        _compile_rule_regex(pat, f"tool_rules[{tool_name!r}].{field_name}[{arg_key!r}]")
+        out[arg_key] = pat
+    return out
+
+
+def _validate_approval_patterns(tool_name: str, ap: object) -> list[str] | dict[str, str]:
+    if isinstance(ap, list):
+        if not all(isinstance(x, str) and x for x in ap):
+            raise ValueError(f"tool_rules[{tool_name!r}].approval_patterns must be a list of regex strings")
+        for pat in ap:
+            _compile_rule_regex(pat, f"tool_rules[{tool_name!r}].approval_patterns")
+        return list(ap)
+    if isinstance(ap, dict):
+        return _validate_regex_map(tool_name, "approval_patterns", ap)
+    raise ValueError(f"tool_rules[{tool_name!r}].approval_patterns must be a list or object")
+
+
+def _validate_single_tool_rule(tool_name: str, spec: object) -> dict:
+    if isinstance(spec, ToolRule):
+        spec = spec.to_dict()
+    if not isinstance(spec, dict):
+        raise ValueError(f"tool_rules[{tool_name!r}] must be an object")
+    norm_spec: dict = {}
+    for list_key in (
+        "required", "allowed_keys", "sandbox_paths", "path_args",
+        "allowed_hosts", "url_args", "sql_args",
+    ):
+        val = spec.get(list_key)
+        if val is not None:
+            if not isinstance(val, list) or not all(isinstance(x, str) and x for x in val):
+                raise ValueError(f"tool_rules[{tool_name!r}].{list_key} must be a list of non-empty strings")
+            norm_spec[list_key] = list(val)
+    if spec.get("patterns") is not None:
+        norm_spec["patterns"] = _validate_regex_map(tool_name, "patterns", spec["patterns"])
+    if spec.get("approval_patterns") is not None:
+        norm_spec["approval_patterns"] = _validate_approval_patterns(tool_name, spec["approval_patterns"])
+    if "requires_approval" in spec:
+        norm_spec["requires_approval"] = bool(spec["requires_approval"])
+    return norm_spec
+
+
 def _validate_tool_rules(raw_rules) -> dict:
     """Validate optional per-tool declarative argument rules."""
     if raw_rules is None:
@@ -102,63 +157,7 @@ def _validate_tool_rules(raw_rules) -> dict:
     for tool_name, spec in raw_rules.items():
         if not isinstance(tool_name, str) or (tool_name != "resources/read" and not _TOOL_NAME_RE.match(tool_name)):
             raise ValueError(f"invalid tool name in tool_rules: {tool_name!r}")
-        if isinstance(spec, ToolRule):
-            spec = spec.to_dict()
-        if not isinstance(spec, dict):
-            raise ValueError(f"tool_rules[{tool_name!r}] must be an object")
-        norm_spec = {}
-        for list_key in (
-            "required", "allowed_keys", "sandbox_paths", "path_args",
-            "allowed_hosts", "url_args", "sql_args",
-        ):
-            if list_key in spec and spec[list_key] is not None:
-                val = spec[list_key]
-                if not isinstance(val, list) or not all(isinstance(x, str) and x for x in val):
-                    raise ValueError(f"tool_rules[{tool_name!r}].{list_key} must be a list of non-empty strings")
-                norm_spec[list_key] = list(val)
-        if "patterns" in spec and spec["patterns"] is not None:
-            pats = spec["patterns"]
-            if not isinstance(pats, dict):
-                raise ValueError(f"tool_rules[{tool_name!r}].patterns must be an object")
-            norm_pats = {}
-            for arg_key, pat in pats.items():
-                if not isinstance(arg_key, str) or not isinstance(pat, str):
-                    raise ValueError(f"tool_rules[{tool_name!r}].patterns entries must be strings")
-                try:
-                    re.compile(pat)
-                except re.error as exc:
-                    raise ValueError(f"invalid regex in tool_rules[{tool_name!r}].patterns[{arg_key!r}]: {exc}") from exc
-                norm_pats[arg_key] = pat
-            norm_spec["patterns"] = norm_pats
-        if "approval_patterns" in spec and spec["approval_patterns"] is not None:
-            ap = spec["approval_patterns"]
-            if isinstance(ap, list):
-                if not all(isinstance(x, str) and x for x in ap):
-                    raise ValueError(f"tool_rules[{tool_name!r}].approval_patterns must be a list of regex strings")
-                for pat in ap:
-                    try:
-                        re.compile(pat)
-                    except re.error as exc:
-                        raise ValueError(f"invalid regex in tool_rules[{tool_name!r}].approval_patterns: {exc}") from exc
-                norm_spec["approval_patterns"] = list(ap)
-            elif isinstance(ap, dict):
-                norm_ap = {}
-                for arg_key, pat in ap.items():
-                    if not isinstance(arg_key, str) or not isinstance(pat, str):
-                        raise ValueError(f"tool_rules[{tool_name!r}].approval_patterns entries must be strings")
-                    try:
-                        re.compile(pat)
-                    except re.error as exc:
-                        raise ValueError(
-                            f"invalid regex in tool_rules[{tool_name!r}].approval_patterns[{arg_key!r}]: {exc}"
-                        ) from exc
-                    norm_ap[arg_key] = pat
-                norm_spec["approval_patterns"] = norm_ap
-            else:
-                raise ValueError(f"tool_rules[{tool_name!r}].approval_patterns must be a list or object")
-        if "requires_approval" in spec:
-            norm_spec["requires_approval"] = bool(spec["requires_approval"])
-        cleaned[tool_name] = norm_spec
+        cleaned[tool_name] = _validate_single_tool_rule(tool_name, spec)
     return cleaned
 
 
@@ -272,53 +271,20 @@ class Policy:
             raise ValueError("policy needs at least 'key' and 'agent_id'")
         # Pentest fix: validate every field entering from JSON so admin API
         # input cannot disable rate limits or escape the sandbox.
-        raw_tools = d.get("allowed_tools") or []
-        allowed_tools = set()
-        for t in raw_tools:
-            if not isinstance(t, str) or (t != "resources/read" and not _TOOL_NAME_RE.match(t)):
-                raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
-            allowed_tools.add(t)
+        allowed_tools = _parse_allowed_tools(d.get("allowed_tools") or [])
         raw_tool_rules = d.get("tool_rules")
         if raw_tool_rules is None and "tool_policies" in d:
             raw_tool_rules = d.get("tool_policies")
         tool_rules = _validate_tool_rules(raw_tool_rules)
-        try:
-            rate = int(d.get("rate_limit_per_minute", 30))
-        except (TypeError, ValueError):
-            raise ValueError("rate_limit_per_minute must be an integer")
-        if not 1 <= rate <= 1000:
-            raise ValueError("rate_limit_per_minute must be between 1 and 1000")
+        rate = _parse_rate_limit(d.get("rate_limit_per_minute", 30))
         sandbox_root = _validate_sandbox_root(d.get("sandbox_root", "data/"))
-        allowed_hosts = set(d.get("allowed_hosts") or [])
-        for h in allowed_hosts:
-            if not _HOST_RE.match(str(h)):
-                raise ValueError(f"invalid allowed_host: {h!r}")
-        allowed_tables = set(d.get("allowed_tables") or [])
-        for t in allowed_tables:
-            if not _TABLE_RE.match(str(t)):
-                raise ValueError(f"invalid allowed_table: {t!r}")
+        allowed_hosts = _parse_regex_set(d.get("allowed_hosts") or [], _HOST_RE, "allowed_host")
+        allowed_tables = _parse_regex_set(d.get("allowed_tables") or [], _TABLE_RE, "allowed_table")
         tenant_id = str(d.get("tenant_id", "default") or "default")
         if not _TENANT_RE.match(tenant_id):
             raise ValueError(f"invalid tenant_id: {tenant_id!r}")
-        expires_at = d.get("expires_at")
-        if d.get("expires_in_minutes") is not None:
-            try:
-                expires_at = time.time() + float(d["expires_in_minutes"]) * 60
-            except (TypeError, ValueError):
-                raise ValueError("expires_in_minutes must be a number")
-        if expires_at is not None:
-            try:
-                expires_at = float(expires_at)
-            except (TypeError, ValueError):
-                raise ValueError("expires_at must be epoch seconds")
-        allowed_commands = set()
-        raw_commands = d.get("allowed_commands") or []
-        if not isinstance(raw_commands, list):
-            raise ValueError("allowed_commands must be a list of command names")
-        for c in raw_commands:
-            if not isinstance(c, str) or not _TOOL_NAME_RE.match(c):
-                raise ValueError(f"invalid command in allowed_commands: {c!r}")
-            allowed_commands.add(c)
+        expires_at = _parse_expires_at(d)
+        allowed_commands = _parse_allowed_commands(d.get("allowed_commands") or [])
         return cls(
             agent_id=str(d["agent_id"]),
             key=str(raw_key),
@@ -333,6 +299,59 @@ class Policy:
             tool_rules=tool_rules,
             allowed_commands=allowed_commands,
         )
+
+
+def _parse_allowed_tools(raw_tools: object) -> set[str]:
+    allowed_tools: set[str] = set()
+    for t in raw_tools:  # type: ignore[union-attr]
+        if not isinstance(t, str) or (t != "resources/read" and not _TOOL_NAME_RE.match(t)):
+            raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
+        allowed_tools.add(t)
+    return allowed_tools
+
+
+def _parse_rate_limit(raw_rate: object) -> int:
+    try:
+        rate = int(raw_rate)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ValueError("rate_limit_per_minute must be an integer")
+    if not 1 <= rate <= 1000:
+        raise ValueError("rate_limit_per_minute must be between 1 and 1000")
+    return rate
+
+
+def _parse_regex_set(raw_items: object, pattern: re.Pattern[str], label: str) -> set[str]:
+    items = set(raw_items)  # type: ignore[arg-type]
+    for item in items:
+        if not pattern.match(str(item)):
+            raise ValueError(f"invalid {label}: {item!r}")
+    return items
+
+
+def _parse_expires_at(d: dict) -> float | None:
+    expires_at = d.get("expires_at")
+    if d.get("expires_in_minutes") is not None:
+        try:
+            expires_at = time.time() + float(d["expires_in_minutes"]) * 60
+        except (TypeError, ValueError):
+            raise ValueError("expires_in_minutes must be a number")
+    if expires_at is not None:
+        try:
+            expires_at = float(expires_at)
+        except (TypeError, ValueError):
+            raise ValueError("expires_at must be epoch seconds")
+    return expires_at
+
+
+def _parse_allowed_commands(raw_commands: object) -> set[str]:
+    if not isinstance(raw_commands, list):
+        raise ValueError("allowed_commands must be a list of command names")
+    allowed_commands: set[str] = set()
+    for c in raw_commands:
+        if not isinstance(c, str) or not _TOOL_NAME_RE.match(c):
+            raise ValueError(f"invalid command in allowed_commands: {c!r}")
+        allowed_commands.add(c)
+    return allowed_commands
 
 
 # Demo keys only. A real deployment loads these from a secret store.
