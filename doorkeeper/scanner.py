@@ -190,8 +190,8 @@ SECRET_PATTERNS = [
     (re.compile(r"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED_JWT]"),
-    # Opaque HTTP Authorization: Bearer/Basic/Token and Cookie / Set-Cookie headers
-    (re.compile(r"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
+    # Opaque HTTP [Proxy-]Authorization:|= Bearer/Basic/Token and Cookie / Set-Cookie headers
+    (re.compile(r"(?i)((?:Proxy-)?Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+"), r"\1[REDACTED]"),
     # JSON-quoted key/value secrets: {"password": "..."}, {"DB_PASSWORD": "..."},
     # {"client_secret": "..."}, {"aws_secret_access_key": "..."}
