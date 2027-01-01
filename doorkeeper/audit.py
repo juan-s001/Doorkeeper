@@ -24,6 +24,11 @@ Tamper-evidence: both built-in sinks maintain a SHA-256 hash chain
 Unkeyed hash chains can be recomputed wholesale by anyone who can write
 the file, so **set ``AUDIT_HMAC_KEY`` (or pass ``hmac_key=...``) in
 production** to authenticate every record with HMAC-SHA256.
+
+Note on tail truncation: deleting records from the **end** of the log
+leaves a valid prefix chain and is undetectable locally without an
+external anchor (for example, shipping rotated segment hashes or
+periodic chain-head checkpoints to an append-only remote store).
 """
 import csv
 import hashlib

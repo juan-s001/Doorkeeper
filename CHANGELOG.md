@@ -3,6 +3,18 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.7] — 2027-01-01
+
+### Security & Fixes
+
+- **Nested JSON `Authorization` / `Proxy-Authorization` redaction** (`doorkeeper/scanner.py`): added `authorization` and `proxy-authorization` to `_SECRET_KEY_NAME` so `{"Authorization": "Bearer ..."}` and `{"Authorization": "Basic ..."}` are redacted at any nesting depth in both JSON text and MCP `structuredContent`.
+- **Stripe-style underscore key redaction** (`doorkeeper/scanner.py`): added pattern for `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`, and `whsec_` keys (`[REDACTED_STRIPE_KEY]`).
+- **Pentest v2** (`pentest/pentest_v2.py`, `docs/PENTEST-v2.md`): added `V2-25` and `V2-26` (now **26/26 `HELD`**).
+
+### Docs
+
+- Explicitly documented the audit-log tail-truncation limitation (undetectable locally without an external anchor/checkpoint) in `doorkeeper/audit.py`, `docs/security.md`, `docs/deployment.md`, and `docs/PENTEST-v2.md`.
+
 ## [0.4.6] — 2026-12-31
 
 ### Security & Red-Team

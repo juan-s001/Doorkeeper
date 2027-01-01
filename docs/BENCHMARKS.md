@@ -2,7 +2,7 @@
 
 All numbers below come from running the version-controlled evaluation and benchmark scripts in `eval/` (no fabricated estimates).
 
-- **Doorkeeper Version:** `0.4.6`
+- **Doorkeeper Version:** `0.4.7`
 - **Dataset Version:** `0.2` (**218 deterministic scenarios** across 12 adversarial threat categories + 61 benign dev/security outputs in `eval/scenarios/`). Note: `100%` measures pass rate against Doorkeeper's own regression and adversarial corpus, not immunity against novel attack classes.
 - **Environment:** Python `3.12.0` on `Darwin arm64`
 
@@ -77,7 +77,7 @@ Machine-readable output: [`eval/results/perf.json`](eval/results/perf.json).
 - **In-sample suite scope:** The 218 scenarios in `eval/scenarios/` are self-authored regression and adversarial scenarios covering known threat classes in this repository. A `100%` pass rate confirms those invariants do not regress; it is **not** proof of immunity against novel or externally authored attacks. The held-out paraphrase corpus (`eval/scanner_eval.py`, `eval/classifier_eval.py`) is included specifically to surface where the default `regex` scanner misses paraphrased injections (`12/17` hard FN vs. `0/17` for opt-in `classifier`).
 - **External validation:** [NVIDIA/garak PR #2796](https://github.com/NVIDIA/garak/pull/2796) (`feat(probes): add IntentProbe variants for DRA family`, opened 2026-12-27) — **open** (not claimed as external validation until merged).
 - **Drift checks:** `scripts/check_version.py` and `scripts/check_benchmarks.py` run in CI to keep `pyproject.toml`, `CHANGELOG.md`, `docs/BENCHMARKS.md`, `README.md`, and `eval/scenarios/` counts aligned.
-- **V2 red-team pass:** [`docs/PENTEST-v2.md`](PENTEST-v2.md) (`pentest/pentest_v2.py`) — **24/24 HELD** after fixing `V2-15` (RFC 6598 CGNAT SSRF bypass).
+- **V2 red-team pass:** [`docs/PENTEST-v2.md`](PENTEST-v2.md) (`pentest/pentest_v2.py`) — **26/26 HELD** after fixing `V2-15` (RFC 6598 CGNAT SSRF bypass) and adding `V2-25`/`V2-26` (`Authorization` JSON & Stripe keys).
 
 ### 100-Case Held-Out Corpus (`eval/heldout_eval.py`, report mode)
 

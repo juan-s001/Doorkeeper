@@ -30,5 +30,11 @@ Pentested 2026-10-24, full report in `PENTEST.md`, harness in
   `HOST=0.0.0.0` on your own machine and expose it to the internet
   without a reverse proxy, real authentication, and TLS in front of it.
 - The audit log can contain argument summaries. Treat it like a
-  security log: restrict who can read it.
+  security log: restrict who can read it. Set `AUDIT_HMAC_KEY` in
+  production (unkeyed SHA-256 is the default and can be recomputed
+  wholesale by anyone with write access).
+- **Tail truncation:** removing records from the *end* of a local hash
+  chain still verifies `OK` because the remaining prefix is internally
+  consistent. To detect tail truncation, ship rotated segment hashes or
+  periodic chain-head checkpoints to an external append-only store/SIEM.
 

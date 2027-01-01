@@ -66,7 +66,7 @@ _SECRET_KEY_NAME = (
     r"secrets?(?:[_-]?access[_-]?keys?|[_-]?keys?)?|"
     r"access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|"
     r"private[_-]?keys?|ssh[_-]?keys?|signing[_-]?keys?|stripe[_-]?keys?|"
-    r"client[_-]?secrets?|credentials?|cookies?|tokens?"
+    r"client[_-]?secrets?|credentials?|cookies?|tokens?|proxy[_-]?authorization|authorization"
     r"))"
 )
 _NON_SECRET_TOKEN_KEY_RE = re.compile(
@@ -137,6 +137,8 @@ SECRET_PATTERNS = [
     # OpenAI / Anthropic / Stripe-style sk- keys (word/delimiter boundary before sk-
     # so words like "task-management-and-scheduling-service" do not false-positive).
     (re.compile(r"(?<![A-Za-z0-9_-])sk-(?:(?:ant|proj|live|test|svcacct)[-_])?[A-Za-z0-9_-]{16,}"), "[REDACTED_TOKEN]"),
+    # Stripe live/test secret, restricted, and webhook signing keys (underscore form)
+    (re.compile(r"(?<![A-Za-z0-9_-])(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}"), "[REDACTED_STRIPE_KEY]"),
     (re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])gho_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),

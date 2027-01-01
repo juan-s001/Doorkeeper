@@ -72,3 +72,4 @@ Note: on Linux hosts, ensure the mounted `./state` directory is writable by cont
   doorkeeper audit export --audit /app/state/audit.jsonl --format jsonl --since 2026-12-01T00:00:00Z
   doorkeeper audit export --audit /app/state/audit.jsonl --format csv > audit.csv
   ```
+- **Tail-truncation caveat:** Local hash-chain verification detects edits and head/middle deletions, but truncating the *end* of the active log leaves a valid prefix unless you anchor segment hashes or chain-head checkpoints externally (e.g., in a remote SIEM or object store with WORM/versioning).
