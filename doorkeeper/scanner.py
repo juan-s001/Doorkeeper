@@ -92,6 +92,52 @@ def _redact_json_kv(match: re.Match) -> str:
     return f'"{key}": "[REDACTED]"'
 
 
+_AUTH_HEADER_KEYS = frozenset({"authorization", "proxy-authorization"})
+_AUTH_HEADER_CRED_RE = re.compile(r"(?i)^(?:(?:bearer|basic|token)\s+\S+|\S{16,})$")
+
+
+def _strict_header_pairs_enabled(strict: bool | None = None) -> bool:
+    if strict is not None:
+        return bool(strict)
+    import os
+    return os.environ.get("DOORKEEPER_REDACT_STRICT_HEADER_PAIRS", "").strip() == "1"
+
+
+def should_redact_header_pair(key: str, value: object, *, strict: bool | None = None) -> bool:
+    """Return True if a [name, value] or {name/key, value} pair should be redacted."""
+    if not isinstance(key, str) or not is_secret_key_name(key):
+        return False
+    if value is None or isinstance(value, bool) or value in ("", [], {}):
+        return False
+    if _strict_header_pairs_enabled(strict):
+        return True
+    if key.strip().lower() in _AUTH_HEADER_KEYS:
+        return bool(_AUTH_HEADER_CRED_RE.match(str(value).strip()))
+    return True
+
+
+def _redact_json_pair(match: re.Match) -> str:
+    key = match.group(1)
+    val = match.group(2)
+    if not should_redact_header_pair(key, val):
+        return match.group(0)
+    return f'["{key}", "[REDACTED]"]'
+
+
+def _redact_nv_pair(match: re.Match) -> str:
+    label_key, name, val = match.group(1), match.group(2), match.group(3)
+    if not should_redact_header_pair(name, val):
+        return match.group(0)
+    return f'"{label_key}": "{name}", "value": "[REDACTED]"'
+
+
+def _redact_vn_pair(match: re.Match) -> str:
+    val, label_key, name = match.group(1), match.group(2), match.group(3)
+    if not should_redact_header_pair(name, val):
+        return match.group(0)
+    return f'"value": "[REDACTED]", "{label_key}": "{name}"'
+
+
 _NON_SECRET_BARE_VALUES = frozenset({
     "true", "false", "none", "null", "undefined", "nil",
 })
@@ -152,6 +198,20 @@ SECRET_PATTERNS = [
     (
         re.compile(rf'(?i)"({_SECRET_KEY_NAME})"\s*:\s*"[^"\n]+"'),
         _redact_json_kv,
+    ),
+    # 2-element JSON name/value tuple: ["Authorization", "Bearer ..."], ["X-Api-Key", "..."]
+    (
+        re.compile(rf'(?i)\[\s*"({_SECRET_KEY_NAME})"\s*,\s*"([^"\n]+)"\s*\]'),
+        _redact_json_pair,
+    ),
+    # JSON header object pairs: {"name": "Authorization", "value": "Bearer ..."} (both key orders)
+    (
+        re.compile(rf'(?i)"(name|key)"\s*:\s*"({_SECRET_KEY_NAME})"\s*,\s*"value"\s*:\s*"([^"\n]+)"'),
+        _redact_nv_pair,
+    ),
+    (
+        re.compile(rf'(?i)"value"\s*:\s*"([^"\n]+)"\s*,\s*"(name|key)"\s*:\s*"({_SECRET_KEY_NAME})"'),
+        _redact_vn_pair,
     ),
     # Bare key=value / key: value secrets (including DB_PASSWORD, client_secret, aws_secret_access_key)
     (

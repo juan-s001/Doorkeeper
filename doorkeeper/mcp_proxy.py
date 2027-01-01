@@ -28,7 +28,7 @@ from urllib.parse import unquote, urlparse
 from . import os_sandbox
 from .guard import Decision, Guard
 from .real_tools import _workspace_root
-from .scanner import is_secret_key_name
+from .scanner import is_secret_key_name, should_redact_header_pair
 
 _SAFE_NOTIFICATIONS = frozenset({
     "notifications/initialized",
@@ -333,6 +333,13 @@ class MCPProxy:
                 if block_dec is not None:
                     return None, block_dec
                 new_list.append(cleaned_item)
+            if (
+                len(new_list) == 2
+                and isinstance(new_list[0], str)
+                and should_redact_header_pair(new_list[0], new_list[1])
+            ):
+                reasons.append(f"redacted:pair:{new_list[0]}")
+                new_list[1] = "[REDACTED]"
             return new_list, None
         if isinstance(obj, dict):
             new_dict = {}
@@ -372,6 +379,11 @@ class MCPProxy:
                     new_dict[k] = "[REDACTED]"
                 else:
                     new_dict[k] = cleaned_v
+            if ("name" in new_dict or "key" in new_dict) and "value" in new_dict:
+                pair_name = new_dict.get("name") if "name" in new_dict else new_dict.get("key")
+                if isinstance(pair_name, str) and should_redact_header_pair(pair_name, new_dict["value"]):
+                    reasons.append(f"redacted:pair:{pair_name}")
+                    new_dict["value"] = "[REDACTED]"
             return new_dict, None
         return obj, None
 

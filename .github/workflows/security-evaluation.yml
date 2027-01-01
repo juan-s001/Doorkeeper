@@ -27,7 +27,7 @@ jobs:
         run: python3 -m eval.check_perf --max-mcp-p95-us 10000
       - name: Run deterministic seeded fuzzer
         run: python3 -m doorkeeper.fuzz --iterations 2000 --seed 42
-      - name: Run V2 red-team harness (26 post-Oct-24 cases)
+      - name: Run V2 red-team harness (27 post-Oct-24 cases)
         run: python3 pentest/pentest_v2.py
       - name: Run held-out scanner & classifier corpus evaluations
         run: |

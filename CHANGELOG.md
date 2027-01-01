@@ -3,6 +3,14 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.8] — 2027-01-01
+
+### Security & Fixes
+
+- **Header-pair array and `{name/key, value}` object redaction** (`doorkeeper/scanner.py`, `doorkeeper/mcp_proxy.py`): redacts 2-element JSON tuples (`["Authorization", "Bearer ..."]`, `["X-Api-Key", "..."]`) and `{name/key, value}` objects (both key orders) in both raw text scanning and recursive MCP `structuredContent` scanning.
+- **Smart default + strict opt-in (`DOORKEEPER_REDACT_STRICT_HEADER_PAIRS=1`)**: by default, short non-credential `Authorization` UI labels (e.g. `["Authorization", "read"]`) are preserved while credential-like values (`Bearer`/`Basic`/`Token` or 16+ char tokens) and all explicit secret key names are redacted; set `DOORKEEPER_REDACT_STRICT_HEADER_PAIRS=1` to redact unconditionally.
+- **Pentest v2** (`pentest/pentest_v2.py`, `docs/PENTEST-v2.md`): added `V2-27` (now **27/27 `HELD`**).
+
 ## [0.4.7] — 2027-01-01
 
 ### Security & Fixes
