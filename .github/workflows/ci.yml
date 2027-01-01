@@ -105,6 +105,7 @@ jobs:
             -p 127.0.0.1:8080:8080 \
             -v /tmp/dk-state:/app/state \
             -e AUDIT_HMAC_KEY=ci-test-hmac-key \
+            -e ALLOW_DEMO_KEYS=1 \
             doorkeeper:ci
           trap 'docker rm -f dk-ci >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 15); do

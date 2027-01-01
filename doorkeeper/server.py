@@ -368,7 +368,42 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def validate_startup_config(host: str, env: dict[str, str] | None = None) -> list[str]:
+    """Return fatal configuration errors for non-loopback server startup.
+
+    On non-loopback hosts, refuse to start with built-in demo keys or an
+    unkeyed audit hash chain unless explicitly opted in via
+    ``ALLOW_DEMO_KEYS=1`` / ``ALLOW_UNKEYED_AUDIT=1``.
+    """
+    cfg = os.environ if env is None else env
+    if host in LOOPBACK_HOSTS:
+        return []
+    errors: list[str] = []
+    if not (cfg.get("POLICIES_PATH") or "").strip() and cfg.get("ALLOW_DEMO_KEYS", "") != "1":
+        errors.append(
+            "HOST is non-loopback and POLICIES_PATH is unset (built-in demo keys would be active). "
+            "Set POLICIES_PATH to real policies, or set ALLOW_DEMO_KEYS=1 for demo/test use only."
+        )
+    has_hmac = bool((cfg.get("AUDIT_HMAC_KEY") or "").strip() or (cfg.get("AUDIT_HMAC_KEYS") or "").strip())
+    if not has_hmac and cfg.get("ALLOW_UNKEYED_AUDIT", "") != "1":
+        errors.append(
+            "HOST is non-loopback and AUDIT_HMAC_KEY/AUDIT_HMAC_KEYS is unset. "
+            "Set AUDIT_HMAC_KEY for HMAC-authenticated audit chaining, or ALLOW_UNKEYED_AUDIT=1 to opt out."
+        )
+    return errors
+
+
 if __name__ == "__main__":
+    startup_errors = validate_startup_config(HOST)
+    if startup_errors:
+        for err in startup_errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        raise SystemExit(2)
+    if HOST in LOOPBACK_HOSTS:
+        if not (os.environ.get("POLICIES_PATH") or "").strip():
+            print("WARNING: Using built-in demo keys on loopback (set POLICIES_PATH for real keys).")
+        if not ((os.environ.get("AUDIT_HMAC_KEY") or "").strip() or (os.environ.get("AUDIT_HMAC_KEYS") or "").strip()):
+            print("WARNING: AUDIT_HMAC_KEY is not set; audit chain uses unkeyed SHA-256.")
     if not ADMIN_KEY:
         if HOST in LOOPBACK_HOSTS:
             ADMIN_KEY = secrets.token_urlsafe(24)
