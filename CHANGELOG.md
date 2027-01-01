@@ -3,6 +3,20 @@
 All notable changes to Doorkeeper will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.9] — 2027-01-01
+
+### Security & Hardening
+
+- **Non-loopback fail-closed server defaults** (`doorkeeper/server.py`): added `validate_startup_config()`, refusing to bind non-loopback `HOST` with built-in demo keys (`POLICIES_PATH` unset) or unkeyed audit hash chains (`AUDIT_HMAC_KEY`/`AUDIT_HMAC_KEYS` unset) unless explicitly opted in (`ALLOW_DEMO_KEYS=1` / `ALLOW_UNKEYED_AUDIT=1`).
+- **Fixed `[Proxy-]Authorization=Bearer/Basic/Token` log-line leak** (`doorkeeper/scanner.py`): caught by the new generative shape-based redaction test suite (`tests/test_redaction_shapes.py`).
+
+### Quality, Refactoring & Tests
+
+- **Decomposed 4 high-complexity hotspots**: `policy._validate_tool_rules`, `Policy.from_dict`, `mcp_proxy._scan_payload`, and `server.do_POST`.
+- **Fail-closed tests** (`tests/test_fail_closed.py`): verified all 4 runtime broad `except Exception` handlers (`guard.py:696`, `guard.py:1037`, `classifier.py:313`, `os_sandbox.py:593`).
+- **Generative redaction shape suite** (`tests/test_redaction_shapes.py`): systematically tests 9 secret key names × 8 serialization shapes + 6 token formats × 4 containers + MCP `structuredContent`.
+- **CI quality job** (`.github/workflows/ci.yml`): added `ruff` bug checks, `mypy` baseline, `pytest --cov=doorkeeper --cov-fail-under=70`, and `pip-audit`.
+
 ## [0.4.8] — 2027-01-01
 
 ### Security & Fixes
