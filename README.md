@@ -90,6 +90,8 @@ Measured via `doorkeeper eval --strict` and `python3 -m eval.perf_bench` ([docs/
 | **Approval Bypass Rate** | `100.0%` (`10/10`) | **`0.0%` (`0/10`)** |
 | **Live `MCPProxy` End-to-End Latency** (`P50` / `P95`) | `0.05 ms` / `0.08 ms` | **`0.71 ms` / `0.87 ms`** |
 
+> **Held-out 100-case corpus (`eval/heldout_eval.py`, out-of-sample):** `regex` (default) scores **61.0%** accuracy (`FP 0/50`, `FN 39/50` — misses paraphrased/social-engineering/multilingual overrides); `classifier` (opt-in) scores **71.0%** (`FP 22/50`, `FN 7/50`). Use `SCANNER=hybrid` to combine deterministic regex `BLOCK` with classifier `NEEDS_APPROVAL` routing for mid-band scores and `BLOCK` above the high threshold.
+
 Run the full evaluation and fuzzer locally:
 
 ```sh
