@@ -39,11 +39,13 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 from ..audit import make_audit_sink
 from ..guard import Guard
 
+fcntl: Any = None
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
@@ -247,40 +249,53 @@ def _evaluate_strict(payload: dict, tool_name: str, args: dict, env, audit_sink,
     return {"decision": allow_decision, "reason": "Doorkeeper strict policy passed"}
 
 
-def evaluate_pre_tool_use(payload: dict, env=None, audit_sink=None, rate_state_path: Path | None = None) -> dict:
-    """Evaluate one Antigravity ``PreToolUse`` payload and return hook output JSON."""
-    env = env if env is not None else os.environ
-    sink = audit_sink if audit_sink is not None else _build_audit_sink(env)
-    data_dir = _data_dir(env)
-    rate_path = (
-        rate_state_path
-        if rate_state_path is not None
-        else (data_dir / "hook_rate_limit.json" if data_dir else None)
-    )
-
+def _parse_pre_tool_use(payload: dict, sink) -> tuple[str | None, dict | None, dict | None]:
     if not isinstance(payload, dict) or not isinstance(payload.get("toolCall"), dict):
         _record_audit(sink, "antigravity", "malformed", "BLOCK", "malformed_request")
-        return {"decision": "deny", "reason": "Doorkeeper: malformed PreToolUse payload"}
+        return None, None, {"decision": "deny", "reason": "Doorkeeper: malformed PreToolUse payload"}
 
     tool_call = payload["toolCall"]
     tool_name = tool_call.get("name")
     args = tool_call.get("args")
     if not isinstance(tool_name, str) or not tool_name or not isinstance(args, dict):
         _record_audit(sink, "antigravity", str(tool_name or "malformed"), "BLOCK", "malformed_request")
-        return {"decision": "deny", "reason": "Doorkeeper: malformed toolCall"}
+        return None, None, {"decision": "deny", "reason": "Doorkeeper: malformed toolCall"}
 
     if _contains_nul(args):
         _record_audit(sink, "antigravity", tool_name, "BLOCK", "malformed_args")
-        return {"decision": "deny", "reason": "Doorkeeper: NUL byte rejected in tool args"}
+        return None, None, {"decision": "deny", "reason": "Doorkeeper: NUL byte rejected in tool args"}
 
-    # Doorkeeper MCP tools already run inside Guard.handle(); allow them directly.
-    if tool_name.startswith("mcp_doorkeeper_") or tool_name.startswith("doorkeeper_"):
-        return {"decision": "allow", "reason": "Doorkeeper MCP tool guarded in-server"}
+    return tool_name, args, None
 
-    mode = env.get("DOORKEEPER_HOOK_MODE", "guard").strip().lower()
-    if mode == "strict":
-        return _evaluate_strict(payload, tool_name, args, env, sink, rate_path)
 
+def _check_guard_command(cmd: str, conv_id: str, tool_name: str, sink) -> dict | None:
+    for pat, reason in _DANGEROUS_COMMAND_PATTERNS:
+        if pat.search(cmd):
+            _record_audit(sink, conv_id, tool_name, "BLOCK", reason)
+            return {"decision": "deny", "reason": f"Doorkeeper blocked dangerous command: {reason}"}
+    for pat, reason in _HIGH_RISK_COMMAND_PATTERNS:
+        if pat.search(cmd):
+            _record_audit(sink, conv_id, tool_name, "NEEDS_APPROVAL", reason)
+            return {"decision": "force_ask", "reason": f"Doorkeeper requires confirmation: {reason}"}
+    return None
+
+
+def _check_guard_file(payload: dict, tool_name: str, args: dict, env, conv_id: str, sink) -> dict | None:
+    raw_path = _extract_path_arg(args) or ""
+    if _SENSITIVE_PATH_RE.search(raw_path.replace("\\", "/")):
+        if tool_name in _ANTIGRAVITY_WRITE_TOOLS:
+            _record_audit(sink, conv_id, tool_name, "BLOCK", "sensitive_path_write")
+            return {"decision": "deny", "reason": "Doorkeeper blocked write to sensitive credential/system path"}
+        _record_audit(sink, conv_id, tool_name, "NEEDS_APPROVAL", "sensitive_path_read")
+        return {"decision": "force_ask", "reason": "Doorkeeper requires confirmation for sensitive path"}
+    if env.get("DOORKEEPER_WORKSPACE_SANDBOX", "") == "1" and raw_path:
+        if not _is_within_workspaces(raw_path, payload):
+            _record_audit(sink, conv_id, tool_name, "BLOCK", "path_outside_workspace")
+            return {"decision": "deny", "reason": "Doorkeeper: path_outside_workspace"}
+    return None
+
+
+def _evaluate_guard(payload: dict, tool_name: str, args: dict, env, sink, rate_path: Path | None) -> dict:
     conv_id = str(payload.get("conversationId") or "antigravity")
     try:
         rate_limit = int(env.get("DOORKEEPER_RATE_LIMIT", "60"))
@@ -292,34 +307,46 @@ def evaluate_pre_tool_use(payload: dict, env=None, audit_sink=None, rate_state_p
         return {"decision": "deny", "reason": "Doorkeeper: rate_limit_exceeded"}
 
     if tool_name == "run_command":
-        cmd = _extract_command_arg(args) or ""
-        for pat, reason in _DANGEROUS_COMMAND_PATTERNS:
-            if pat.search(cmd):
-                _record_audit(sink, conv_id, tool_name, "BLOCK", reason)
-                return {"decision": "deny", "reason": f"Doorkeeper blocked dangerous command: {reason}"}
-        for pat, reason in _HIGH_RISK_COMMAND_PATTERNS:
-            if pat.search(cmd):
-                _record_audit(sink, conv_id, tool_name, "NEEDS_APPROVAL", reason)
-                return {"decision": "force_ask", "reason": f"Doorkeeper requires confirmation: {reason}"}
+        verdict = _check_guard_command(_extract_command_arg(args) or "", conv_id, tool_name, sink)
+        if verdict is not None:
+            return verdict
 
     if tool_name in _ANTIGRAVITY_FILE_TOOLS:
-        raw_path = _extract_path_arg(args) or ""
-        if _SENSITIVE_PATH_RE.search(raw_path.replace("\\", "/")):
-            if tool_name in _ANTIGRAVITY_WRITE_TOOLS:
-                _record_audit(sink, conv_id, tool_name, "BLOCK", "sensitive_path_write")
-                return {"decision": "deny", "reason": "Doorkeeper blocked write to sensitive credential/system path"}
-            _record_audit(sink, conv_id, tool_name, "NEEDS_APPROVAL", "sensitive_path_read")
-            return {"decision": "force_ask", "reason": "Doorkeeper requires confirmation for sensitive path"}
-        if env.get("DOORKEEPER_WORKSPACE_SANDBOX", "") == "1" and raw_path:
-            if not _is_within_workspaces(raw_path, payload):
-                _record_audit(sink, conv_id, tool_name, "BLOCK", "path_outside_workspace")
-                return {"decision": "deny", "reason": "Doorkeeper: path_outside_workspace"}
+        verdict = _check_guard_file(payload, tool_name, args, env, conv_id, sink)
+        if verdict is not None:
+            return verdict
 
     allow_decision = env.get("DOORKEEPER_HOOK_ALLOW_DECISION", "ask")
     if allow_decision not in ("allow", "ask"):
         allow_decision = "ask"
     _record_audit(sink, conv_id, tool_name, "ALLOW", "ok")
     return {"decision": allow_decision}
+
+
+def evaluate_pre_tool_use(payload: dict, env=None, audit_sink=None, rate_state_path: Path | None = None) -> dict:
+    """Evaluate one Antigravity ``PreToolUse`` payload and return hook output JSON."""
+    env = env if env is not None else os.environ
+    sink = audit_sink if audit_sink is not None else _build_audit_sink(env)
+    data_dir = _data_dir(env)
+    rate_path = (
+        rate_state_path
+        if rate_state_path is not None
+        else (data_dir / "hook_rate_limit.json" if data_dir else None)
+    )
+
+    tool_name, args, err = _parse_pre_tool_use(payload, sink)
+    if err is not None:
+        return err
+    assert tool_name is not None and args is not None
+
+    # Doorkeeper MCP tools already run inside Guard.handle(); allow them directly.
+    if tool_name.startswith("mcp_doorkeeper_") or tool_name.startswith("doorkeeper_"):
+        return {"decision": "allow", "reason": "Doorkeeper MCP tool guarded in-server"}
+
+    mode = env.get("DOORKEEPER_HOOK_MODE", "guard").strip().lower()
+    if mode == "strict":
+        return _evaluate_strict(payload, tool_name, args, env, sink, rate_path)
+    return _evaluate_guard(payload, tool_name, args, env, sink, rate_path)
 
 
 def main(stdin=None, stdout=None) -> int:

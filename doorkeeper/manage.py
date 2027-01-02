@@ -33,7 +33,7 @@ def _load(path):
     return load_policies(path) if Path(path).exists() else {}
 
 
-def main(argv=None):
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
     p.add_argument("command", choices=["list", "add", "allow", "block", "approval", "remove"])
     p.add_argument("--file", default="policies.json")
@@ -51,64 +51,95 @@ def main(argv=None):
     p.add_argument("--template", choices=sorted(TEMPLATES),
                    help="Start from a template, then customise with the other flags. "
                         "Templates cannot disable protected rules (see templates.py).")
-    args = p.parse_args(argv)
+    return p
 
+
+def _cmd_add(policies: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if not args.agent_id or not args.key:
+        parser.error("add needs --agent-id and --key")
+    if args.template:
+        from doorkeeper.templates import policy_from_template
+        pol = policy_from_template(
+            args.template, args.agent_id, args.key,
+            tenant_id=args.tenant or "default",
+            expires_in_minutes=args.expires_in_minutes,
+        )
+        # Flags override the template, if given — that is the point:
+        # a template is a starting point, not a lock-in.
+        if args.tools is not None:
+            pol.allowed_tools = set(args.tools)
+        if args.hosts is not None:
+            pol.allowed_hosts = set(args.hosts)
+        if args.tables is not None:
+            pol.allowed_tables = set(args.tables)
+        policies[args.key] = pol
+        save_policies(policies, args.file)
+        print(f"saved {len(policies)} policies to {args.file} (from template {args.template})")
+        return 0
+    import time as _time
+    expires_at = _time.time() + args.expires_in_minutes * 60 if args.expires_in_minutes is not None else None
+    policies[args.key] = Policy(
+        agent_id=args.agent_id, key=args.key,
+        allowed_tools=set(args.tools or []),
+        rate_limit_per_minute=args.rate,
+        requires_approval_for_high_risk=args.approval,
+        allowed_hosts=set(args.hosts or []),
+        allowed_tables=set(args.tables or []),
+        tenant_id=args.tenant or "default",
+        expires_at=expires_at,
+    )
+    save_policies(policies, args.file)
+    print(f"saved {len(policies)} policies to {args.file}")
+    return 0
+
+
+def _require_policy(policies: dict, key: str | None):
+    pol = policies.get(key or "")
+    if pol is None:
+        print(f"no policy for key {key!r}")
+    return pol
+
+
+def _cmd_toggle_tool(policies: dict, args: argparse.Namespace, *, allow: bool) -> int:
+    pol = _require_policy(policies, args.key)
+    if pol is None:
+        return 1
+    if allow:
+        pol.allowed_tools.add(args.tool)
+    else:
+        pol.allowed_tools.discard(args.tool)
+    save_policies(policies, args.file)
+    print(f"saved {len(policies)} policies to {args.file}")
+    return 0
+
+
+def _cmd_approval(policies: dict, args: argparse.Namespace) -> int:
+    pol = _require_policy(policies, args.key)
+    if pol is None:
+        return 1
+    pol.requires_approval_for_high_risk = not args.off
+    save_policies(policies, args.file)
+    print(f"saved {len(policies)} policies to {args.file}")
+    return 0
+
+
+def main(argv=None) -> int:
+    p = _build_parser()
+    args = p.parse_args(argv)
     policies = _load(args.file)
+
     if args.command == "list":
         for pol in policies.values():
             print(pol.to_dict())
         return 0
     if args.command == "add":
-        if not args.agent_id or not args.key:
-            p.error("add needs --agent-id and --key")
-        if args.template:
-            from doorkeeper.templates import policy_from_template
-            pol = policy_from_template(args.template, args.agent_id, args.key,
-                                       tenant_id=args.tenant or "default",
-                                       expires_in_minutes=args.expires_in_minutes)
-            # Flags override the template, if given — that is the point:
-            # a template is a starting point, not a lock-in.
-            if args.tools is not None:
-                pol.allowed_tools = set(args.tools)
-            if args.hosts is not None:
-                pol.allowed_hosts = set(args.hosts)
-            if args.tables is not None:
-                pol.allowed_tables = set(args.tables)
-            policies[args.key] = pol
-            save_policies(policies, args.file)
-            print(f"saved {len(policies)} policies to {args.file} (from template {args.template})")
-            return 0
-        import time as _time
-        expires_at = None
-        if args.expires_in_minutes is not None:
-            expires_at = _time.time() + args.expires_in_minutes * 60
-        policies[args.key] = Policy(
-            agent_id=args.agent_id, key=args.key,
-            allowed_tools=set(args.tools or []),
-            rate_limit_per_minute=args.rate,
-            requires_approval_for_high_risk=args.approval,
-            allowed_hosts=set(args.hosts or []),
-            allowed_tables=set(args.tables or []),
-            tenant_id=args.tenant or "default",
-            expires_at=expires_at,
-        )
-    elif args.command in ("allow", "block"):
-        pol = policies.get(args.key or "")
-        if pol is None:
-            print(f"no policy for key {args.key!r}")
-            return 1
-        if args.command == "allow":
-            pol.allowed_tools.add(args.tool)
-        else:
-            pol.allowed_tools.discard(args.tool)
-    elif args.command == "approval":
-        pol = policies.get(args.key or "")
-        if pol is None:
-            print(f"no policy for key {args.key!r}")
-            return 1
-        pol.requires_approval_for_high_risk = not args.off
-    elif args.command == "remove":
-        policies.pop(args.key or "", None)
+        return _cmd_add(policies, args, p)
+    if args.command in ("allow", "block"):
+        return _cmd_toggle_tool(policies, args, allow=(args.command == "allow"))
+    if args.command == "approval":
+        return _cmd_approval(policies, args)
+
+    policies.pop(args.key or "", None)
     save_policies(policies, args.file)
     print(f"saved {len(policies)} policies to {args.file}")
     return 0
