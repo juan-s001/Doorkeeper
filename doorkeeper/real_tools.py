@@ -271,15 +271,37 @@ def _exec_query_db(args: dict, policy) -> str:
             conn.set_authorizer(_make_sqlite_authorizer(policy.allowed_tables))
         cur = conn.execute(query)
         if cur.description is not None:
-            rows = cur.fetchall()
-            cols = [d[0] for d in cur.description]
-            lines = [", ".join(cols)]
-            lines += [", ".join(str(v) for v in row) for row in rows]
-            return "\n".join(lines) if lines else "(no rows)"
+            return _format_db_rows(cur)
         conn.commit()
         return f"ok, {cur.rowcount} row(s) affected"
     finally:
         conn.close()
+
+
+_MAX_DB_ROWS = 1000
+_MAX_DB_BYTES = 100_000
+
+
+def _format_db_rows(cur: sqlite3.Cursor, *, max_rows: int = _MAX_DB_ROWS, max_bytes: int = _MAX_DB_BYTES) -> str:
+    rows = cur.fetchmany(max_rows + 1)
+    truncated = len(rows) > max_rows
+    if truncated:
+        rows = rows[:max_rows]
+    cols = [d[0] for d in cur.description]
+    header = ", ".join(cols)
+    lines = [header]
+    used_bytes = len(header.encode("utf-8"))
+    for row in rows:
+        line = ", ".join(str(v) for v in row)
+        line_bytes = len(line.encode("utf-8")) + 1
+        if used_bytes + line_bytes > max_bytes:
+            truncated = True
+            break
+        lines.append(line)
+        used_bytes += line_bytes
+    if truncated:
+        lines.append(f"... (truncated at {max_rows} rows / {max_bytes} bytes)")
+    return "\n".join(lines) if lines else "(no rows)"
 
 
 def _exec_call_api(args: dict, policy) -> str:

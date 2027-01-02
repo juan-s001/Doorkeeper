@@ -416,8 +416,9 @@ def run_evaluation(
     scenarios = load_scenarios(scenarios_dir)
     results = [_run_one(s, scanner=scanner) for s in scenarios]
     summary = compute_metrics(results)
+    from doorkeeper.mcp_server import SERVER_VERSION
     metadata = {
-        "version": "0.4.3",
+        "version": SERVER_VERSION,
         "dataset_version": "0.2",
         "commit": _git_commit(),
         "python": platform.python_version(),
