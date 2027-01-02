@@ -675,7 +675,11 @@ class MCPProxy:
         return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def _classify_tool_rule(tool_schema: dict[str, Any]) -> tuple[str, ToolRule]:
+def _classify_tool_rule(
+    tool_schema: dict[str, Any],
+    *,
+    auto_allow_readonly: bool = False,
+) -> tuple[str, ToolRule]:
     """Infer a least-privilege ToolRule from an upstream MCP tool schema."""
     name = str(tool_schema.get("name", ""))
     input_schema = tool_schema.get("inputSchema") or {}
@@ -711,7 +715,7 @@ def _classify_tool_rule(tool_schema: dict[str, Any]) -> tuple[str, ToolRule]:
         url_args=url_args,
         allowed_hosts=host_args,
         sql_args=sql_args,
-        requires_approval=not is_read_only,
+        requires_approval=not (auto_allow_readonly and is_read_only),
     )
     return name, rule
 
@@ -726,8 +730,14 @@ def discover_upstream(
     allowed_tables: list[str] | None = None,
     rate_limit_per_minute: int = 30,
     cwd: str | None = None,
+    auto_allow_readonly: bool = False,
 ) -> tuple[Policy, list[dict[str, Any]]]:
-    """Inspect `tools/list` from an upstream MCP server and build a least-privilege Policy."""
+    """Inspect `tools/list` from an upstream MCP server and build a least-privilege Policy.
+
+    By default, every discovered tool gets ``requires_approval=True`` so an
+    untrusted server cannot trick name-based heuristics. Pass
+    ``auto_allow_readonly=True`` to opt into the read-only prefix heuristic.
+    """
     upstream = MCPUpstreamProcess(upstream_cmd, cwd=cwd)
     try:
         upstream.send_request({
@@ -760,7 +770,7 @@ def discover_upstream(
     for tool in tools:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
             continue
-        tname, rule = _classify_tool_rule(tool)
+        tname, rule = _classify_tool_rule(tool, auto_allow_readonly=auto_allow_readonly)
         allowed_tools.add(tname)
         rule_dict = rule.to_dict()
         if rule_dict:
