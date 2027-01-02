@@ -29,7 +29,7 @@ from . import os_sandbox
 from .guard import Decision, Guard
 from .mcp_server import SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS, build_guard_from_env
 from .policy import Policy, ToolRule
-from .real_tools import _workspace_root
+from .real_tools import _resolve_and_check_public_host, _workspace_root
 from .scanner import is_secret_key_name, should_redact_header_pair
 
 _SAFE_NOTIFICATIONS = frozenset({
@@ -508,7 +508,15 @@ class MCPProxy:
         return self._result(req_id, sanitized_result)
 
     def _handle_resource_read(self, req_id: Any, original_msg: dict[str, Any], uri: str) -> dict[str, Any]:
-        """Validate `resources/read` URI against policy and scan returned resource contents."""
+        """Validate `resources/read` URI against policy and scan returned resource contents.
+
+        For ``http``/``https`` URIs, Doorkeeper checks ``allowed_hosts`` and
+        pre-resolves DNS to reject loopback, private, link-local, CGNAT, and
+        unresolvable hosts before forwarding to the upstream MCP server.
+        Note: because the upstream server performs the actual HTTP fetch (and
+        may attach its own credentials), HTTP redirects followed by the
+        upstream are outside the proxy's network boundary.
+        """
         tool_name = "resources/read"
         policy = self.guard.policies.get(self.agent_key)
         if policy is None:
@@ -547,6 +555,12 @@ class MCPProxy:
             if not uhost or uhost not in allowed_norm:
                 self._audit_final(tool_name, Decision("BLOCK", "host_not_allowed"))
                 return self._error(req_id, -32001, "BLOCKED by Doorkeeper (host_not_allowed)")
+            port = parsed_uri.port or (443 if parsed_uri.scheme == "https" else 80)
+            try:
+                _resolve_and_check_public_host(uhost, port)
+            except ValueError:
+                self._audit_final(tool_name, Decision("BLOCK", "host_not_public"))
+                return self._error(req_id, -32001, "BLOCKED by Doorkeeper (host_not_public)")
         else:
             self._audit_final(tool_name, Decision("BLOCK", "scheme_not_allowed"))
             return self._error(req_id, -32001, "BLOCKED by Doorkeeper (scheme_not_allowed)")
