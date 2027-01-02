@@ -38,6 +38,16 @@ _SAFE_NOTIFICATIONS = frozenset({
     "notifications/progress",
     "notifications/roots/list_changed",
 })
+_ALLOWED_PASSTHROUGH_METHODS = frozenset({
+    "initialize",
+    "ping",
+    "resources/list",
+    "resources/templates/list",
+    "prompts/list",
+    "logging/setLevel",
+    "completion/complete",
+    "roots/list",
+})
 
 _READ_ONLY_PREFIXES = (
     "read_", "get_", "list_", "search_", "find_", "show_",
@@ -300,6 +310,10 @@ class MCPProxy:
             if not isinstance(params, dict) or not isinstance(params.get("name"), str) or not params["name"].strip():
                 return self._error(req_id, -32602, "Invalid params: prompt name required")
             return self._handle_prompt_get(req_id, msg, params["name"].strip())
+
+        if method not in _ALLOWED_PASSTHROUGH_METHODS:
+            self._audit_final(method, Decision("BLOCK", "mcp_method_not_allowed"))
+            return self._error(req_id, -32601, "BLOCKED by Doorkeeper (mcp_method_not_allowed)")
 
         try:
             resp = self.upstream.send_request(msg)
@@ -572,6 +586,9 @@ class MCPProxy:
         if policy is None:
             self._audit_final(tool_name, Decision("BLOCK", "unknown_agent_key"))
             return self._error(req_id, -32001, "BLOCKED by Doorkeeper (unknown_agent_key)")
+        if "prompts/get" not in policy.allowed_tools:
+            self._audit_final(tool_name, Decision("BLOCK", "prompt_get_not_allowed"))
+            return self._error(req_id, -32001, "BLOCKED by Doorkeeper (prompt_get_not_allowed)")
         import time as _time
         if policy.expires_at is not None and _time.time() > policy.expires_at:
             self._audit_final(tool_name, Decision("BLOCK", "key_expired"))

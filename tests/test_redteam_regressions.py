@@ -199,7 +199,7 @@ class TestRedTeamRegressions(unittest.TestCase):
 
     def test_12_mcp_resource_block_prompts_get_and_upstream_errors_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
-            pol = Policy("a", "key-a", {"read_file", "resources/read"}, sandbox_root="data/")
+            pol = Policy("a", "key-a", {"read_file", "resources/read", "prompts/get"}, sandbox_root="data/")
             g = Guard(policies={"key-a": pol}, audit_path=str(Path(tmp) / "audit.jsonl"))
 
             # 1. {"password": "..."} inside a tools/call MCP resource block is redacted in place

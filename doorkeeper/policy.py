@@ -156,7 +156,9 @@ def _validate_tool_rules(raw_rules) -> dict:
         raise ValueError("tool_rules must be an object mapping tool names to rule specs")
     cleaned = {}
     for tool_name, spec in raw_rules.items():
-        if not isinstance(tool_name, str) or (tool_name != "resources/read" and not _TOOL_NAME_RE.match(tool_name)):
+        if not isinstance(tool_name, str) or (
+            tool_name not in ("resources/read", "prompts/get") and not _TOOL_NAME_RE.match(tool_name)
+        ):
             raise ValueError(f"invalid tool name in tool_rules: {tool_name!r}")
         cleaned[tool_name] = _validate_single_tool_rule(tool_name, spec)
     return cleaned
@@ -305,7 +307,7 @@ class Policy:
 def _parse_allowed_tools(raw_tools: Any) -> set[str]:
     allowed_tools: set[str] = set()
     for t in raw_tools:
-        if not isinstance(t, str) or (t != "resources/read" and not _TOOL_NAME_RE.match(t)):
+        if not isinstance(t, str) or (t not in ("resources/read", "prompts/get") and not _TOOL_NAME_RE.match(t)):
             raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
         allowed_tools.add(t)
     return allowed_tools
