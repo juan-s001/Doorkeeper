@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 from doorkeeper.guard import Guard
 from doorkeeper.mcp_proxy import MCPProxy
@@ -35,7 +36,7 @@ _TOKEN_CANARIES = (
 
 
 def _shapes_for_kv(key: str, val: str, canary: str) -> list[tuple[str, str, str]]:
-    """Generate diverse JSON and text shapes containing (key, val)."""
+    """Generate diverse JSON, Python repr, URL-encoded, and text shapes containing (key, val)."""
     return [
         ("flat_json", json.dumps({key: val}), canary),
         ("nested_json_d3", json.dumps({"a": {"b": {"c": {key: val}}}}), canary),
@@ -44,6 +45,13 @@ def _shapes_for_kv(key: str, val: str, canary: str) -> list[tuple[str, str, str]
         ("obj_key_value", json.dumps({"headers": [{"key": key, "value": val}]}), canary),
         ("obj_value_name", json.dumps({"headers": [{"value": val, "name": key}]}), canary),
         ("obj_value_key", json.dumps({"headers": [{"value": val, "key": key}]}), canary),
+        ("repr_flat", repr({key: val}), canary),
+        ("repr_nested_d3", repr({"a": {"b": {"c": {key: val}}}}), canary),
+        ("repr_tuple_array", repr({"headers": [[key, val]]}), canary),
+        ("repr_obj_name_value", repr({"headers": [{"name": key, "value": val}]}), canary),
+        ("repr_obj_value_key", repr({"headers": [{"value": val, "key": key}]}), canary),
+        ("url_encoded_colon", quote(f"{key}: {val}", safe=""), canary),
+        ("url_encoded_eq", quote(f"{key}={val}", safe=""), canary),
         ("log_kv_eq", f"ts=2027-01-01 {key}={val} status=200", canary),
     ]
 

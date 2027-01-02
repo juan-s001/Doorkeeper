@@ -2,6 +2,7 @@ import base64
 import binascii
 import re
 import unicodedata
+from urllib.parse import unquote
 
 # Tool output is data, not instructions. The old list was a handful of
 # exact phrases, so the pentest bypassed it with paraphrases, a
@@ -86,10 +87,11 @@ def is_secret_key_name(key: str) -> bool:
 
 
 def _redact_json_kv(match: re.Match) -> str:
-    key = match.group(1)
+    kq, key = match.group("kq"), match.group("k")
     if _NON_SECRET_TOKEN_KEY_RE.match(key):
         return match.group(0)
-    return f'"{key}": "[REDACTED]"'
+    vq = match.group("dq") or match.group("sq")
+    return f"{kq}{key}{kq}: {vq}[REDACTED]{vq}"
 
 
 _AUTH_HEADER_KEYS = frozenset({"authorization", "proxy-authorization"})
@@ -117,25 +119,34 @@ def should_redact_header_pair(key: str, value: object, *, strict: bool | None = 
 
 
 def _redact_json_pair(match: re.Match) -> str:
-    key = match.group(1)
-    val = match.group(2)
+    kq, key = match.group("kq"), match.group("k")
+    val = match.group("dv") if match.group("dv") is not None else match.group("sv")
     if not should_redact_header_pair(key, val):
         return match.group(0)
-    return f'["{key}", "[REDACTED]"]'
+    vq = '"' if match.group("dv") is not None else "'"
+    return f"[{kq}{key}{kq}, {vq}[REDACTED]{vq}]"
 
 
 def _redact_nv_pair(match: re.Match) -> str:
-    label_key, name, val = match.group(1), match.group(2), match.group(3)
+    lq, label_key = match.group("lq"), match.group("lk")
+    nq, name = match.group("nq"), match.group("k")
+    vlq = match.group("vlq")
+    val = match.group("dv") if match.group("dv") is not None else match.group("sv")
     if not should_redact_header_pair(name, val):
         return match.group(0)
-    return f'"{label_key}": "{name}", "value": "[REDACTED]"'
+    vq = '"' if match.group("dv") is not None else "'"
+    return f"{lq}{label_key}{lq}: {nq}{name}{nq}, {vlq}value{vlq}: {vq}[REDACTED]{vq}"
 
 
 def _redact_vn_pair(match: re.Match) -> str:
-    val, label_key, name = match.group(1), match.group(2), match.group(3)
+    vlq = match.group("vlq")
+    val = match.group("dv") if match.group("dv") is not None else match.group("sv")
+    lq, label_key = match.group("lq"), match.group("lk")
+    nq, name = match.group("nq"), match.group("k")
     if not should_redact_header_pair(name, val):
         return match.group(0)
-    return f'"value": "[REDACTED]", "{label_key}": "{name}"'
+    vq = '"' if match.group("dv") is not None else "'"
+    return f"{vlq}value{vlq}: {vq}[REDACTED]{vq}, {lq}{label_key}{lq}: {nq}{name}{nq}"
 
 
 _NON_SECRET_BARE_VALUES = frozenset({
@@ -193,24 +204,31 @@ SECRET_PATTERNS = [
     # Opaque HTTP [Proxy-]Authorization:|= Bearer/Basic/Token and Cookie / Set-Cookie headers
     (re.compile(r"(?i)((?:Proxy-)?Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+"), r"\1[REDACTED]"),
-    # JSON-quoted key/value secrets: {"password": "..."}, {"DB_PASSWORD": "..."},
-    # {"client_secret": "..."}, {"aws_secret_access_key": "..."}
+    # JSON and Python dict-repr quoted key/value secrets: {"password": "..."}, {'Authorization': 'Bearer ...'}
     (
-        re.compile(rf'(?i)"({_SECRET_KEY_NAME})"\s*:\s*"[^"\n]+"'),
+        re.compile(
+            rf'''(?i)(?P<kq>["'])(?P<k>{_SECRET_KEY_NAME})(?P=kq)\s*:\s*(?:(?P<dq>")[^"\n]+"|(?P<sq>')[^'\n]+')'''
+        ),
         _redact_json_kv,
     ),
-    # 2-element JSON name/value tuple: ["Authorization", "Bearer ..."], ["X-Api-Key", "..."]
+    # 2-element JSON/Python name/value tuple: ["Authorization", "Bearer ..."], ['X-Api-Key', '...']
     (
-        re.compile(rf'(?i)\[\s*"({_SECRET_KEY_NAME})"\s*,\s*"([^"\n]+)"\s*\]'),
+        re.compile(
+            rf'''(?i)\[\s*(?P<kq>["'])(?P<k>{_SECRET_KEY_NAME})(?P=kq)\s*,\s*(?:"(?P<dv>[^"\n]+)"|'(?P<sv>[^'\n]+)')\s*\]'''
+        ),
         _redact_json_pair,
     ),
-    # JSON header object pairs: {"name": "Authorization", "value": "Bearer ..."} (both key orders)
+    # JSON/Python header object pairs: {"name": "Authorization", "value": "Bearer ..."} (both key orders)
     (
-        re.compile(rf'(?i)"(name|key)"\s*:\s*"({_SECRET_KEY_NAME})"\s*,\s*"value"\s*:\s*"([^"\n]+)"'),
+        re.compile(
+            rf'''(?i)(?P<lq>["'])(?P<lk>name|key)(?P=lq)\s*:\s*(?P<nq>["'])(?P<k>{_SECRET_KEY_NAME})(?P=nq)\s*,\s*(?P<vlq>["'])value(?P=vlq)\s*:\s*(?:"(?P<dv>[^"\n]+)"|'(?P<sv>[^'\n]+)')'''
+        ),
         _redact_nv_pair,
     ),
     (
-        re.compile(rf'(?i)"value"\s*:\s*"([^"\n]+)"\s*,\s*"(name|key)"\s*:\s*"({_SECRET_KEY_NAME})"'),
+        re.compile(
+            rf'''(?i)(?P<vlq>["'])value(?P=vlq)\s*:\s*(?:"(?P<dv>[^"\n]+)"|'(?P<sv>[^'\n]+)')\s*,\s*(?P<lq>["'])(?P<lk>name|key)(?P=lq)\s*:\s*(?P<nq>["'])(?P<k>{_SECRET_KEY_NAME})(?P=nq)'''
+        ),
         _redact_vn_pair,
     ),
     # Bare key=value / key: value secrets (including DB_PASSWORD, client_secret, aws_secret_access_key)
@@ -311,4 +329,17 @@ def scan_output(text: str) -> tuple[bool, str, list[str]]:
         if updated != redacted:
             reasons.append(f"redacted:{regex.pattern[:30]}")
             redacted = updated
+    if "%" in redacted:
+        decoded = unquote(redacted)
+        if decoded != redacted:
+            decoded_redacted = decoded
+            decoded_reasons: list[str] = []
+            for regex, repl in SECRET_PATTERNS:
+                updated = regex.sub(repl, decoded_redacted)
+                if updated != decoded_redacted:
+                    decoded_reasons.append(f"redacted_urldecoded:{regex.pattern[:30]}")
+                    decoded_redacted = updated
+            if decoded_reasons:
+                reasons.extend(decoded_reasons)
+                redacted = decoded_redacted
     return False, redacted, reasons
