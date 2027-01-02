@@ -141,4 +141,4 @@ jobs:
       - name: Run coverage floor check (>= 75%)
         run: python -m pytest tests/ -q --cov=doorkeeper --cov-fail-under=75 --cov-report=term-missing:skip-covered
       - name: Run pip-audit on project metadata
-        run: pip-audit --strict --no-deps
+        run: pip-audit --strict .
