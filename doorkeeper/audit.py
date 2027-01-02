@@ -109,11 +109,21 @@ class AuditLog:
         *,
         hmac_keys: list[str] | tuple[str, ...] | None = None,
         max_bytes: int | None = None,
+        max_segments: int | None = None,
+        checkpoint_path: str | Path | None = None,
     ) -> None:
         self.path = Path(path)
         self.hmac_keys = _resolve_hmac_keys(hmac_key=hmac_key, hmac_keys=hmac_keys)
         self.hmac_key = self.hmac_keys[0] if self.hmac_keys else None
         self.max_bytes = max_bytes
+        if max_segments is not None:
+            self.max_segments: int | None = max_segments
+        else:
+            env_ms = os.environ.get("AUDIT_MAX_SEGMENTS", "").strip()
+            self.max_segments = int(env_ms) if env_ms.isdigit() and int(env_ms) > 0 else None
+        env_cp = os.environ.get("AUDIT_CHECKPOINT_PATH", "").strip()
+        cp = checkpoint_path if checkpoint_path is not None else (env_cp or None)
+        self.checkpoint_path: Path | None = Path(cp) if cp else None
         self._lock = threading.Lock()
         self._last_hash = self._read_last_hash()
 
@@ -163,7 +173,45 @@ class AuditLog:
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
             f.flush()
+            os.fsync(f.fileno())
         self._last_hash = entry_hash
+        self._prune_segments()
+        self._write_checkpoint(entry_hash)
+
+    def _prune_segments(self) -> None:
+        if self.max_segments is None or self.max_segments <= 0:
+            return
+        rotated = [p for p in _segment_paths(self.path) if p != self.path]
+        while len(rotated) > self.max_segments:
+            oldest = rotated.pop(0)
+            try:
+                oldest.unlink()
+            except OSError:
+                break
+
+    def _write_checkpoint(self, entry_hash: str) -> None:
+        if self.checkpoint_path is None:
+            return
+        self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.checkpoint_path.with_suffix(self.checkpoint_path.suffix + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"entry_hash": entry_hash, "path": str(self.path)}, sort_keys=True))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.checkpoint_path)
+
+    def _check_checkpoint(self, head_hash: str) -> bool:
+        if self.checkpoint_path is None or not self.checkpoint_path.exists():
+            return True
+        try:
+            cp = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        expected = cp.get("entry_hash") if isinstance(cp, dict) else None
+        if not isinstance(expected, str):
+            return False
+        return hmac.compare_digest(head_hash, expected)
 
     def append(self, record: dict) -> None:
         with self._lock:
@@ -183,7 +231,9 @@ class AuditLog:
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, sort_keys=True) + "\n")
                 f.flush()
+                os.fsync(f.fileno())
             self._last_hash = entry_hash
+            self._write_checkpoint(entry_hash)
 
     def _verify_paths(self, paths: list[Path]) -> bool:
         expected_prev = _GENESIS_HASH
@@ -207,18 +257,18 @@ class AuditLog:
                     if not _matches_any_key(expected_prev, payload, entry_hash, self.hmac_keys):
                         return False
                     expected_prev = entry_hash
-        return True
+        return self._check_checkpoint(expected_prev)
 
     def verify(self, *, all_segments: bool = False) -> bool:
-        """Verify SHA-256 hash chain (and HMAC keys if configured)."""
+        """Verify SHA-256 hash chain (and HMAC keys / checkpoint if configured)."""
         with self._lock:
             if all_segments:
                 paths = _segment_paths(self.path)
                 if not paths:
-                    return True
+                    return self._check_checkpoint(_GENESIS_HASH)
                 return self._verify_paths(paths)
             if not self.path.exists():
-                return True
+                return self._check_checkpoint(_GENESIS_HASH)
             return self._verify_paths([self.path])
 
     def stats(self) -> dict:
@@ -240,9 +290,16 @@ class AuditLog:
 class SqliteAuditLog:
     """Tamper-evident SQLite audit log with WAL mode and busy_timeout."""
 
-    def __init__(self, path="audit.db", hmac_key: str | None = None) -> None:
+    def __init__(
+        self,
+        path="audit.db",
+        hmac_key: str | None = None,
+        *,
+        hmac_keys: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         self.path = Path(path)
-        self.hmac_key = hmac_key if hmac_key is not None else (os.environ.get("AUDIT_HMAC_KEY") or None)
+        self.hmac_keys = _resolve_hmac_keys(hmac_key=hmac_key, hmac_keys=hmac_keys)
+        self.hmac_key = self.hmac_keys[0] if self.hmac_keys else None
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = self._connect()
@@ -328,8 +385,7 @@ class SqliteAuditLog:
                     "decision": decision,
                     "reason": reason,
                 }
-                computed = _compute_entry_hash(expected_prev, payload, self.hmac_key)
-                if not hmac.compare_digest(entry_hash, computed):
+                if not _matches_any_key(expected_prev, payload, entry_hash, self.hmac_keys):
                     return False
                 expected_prev = entry_hash
             return True
