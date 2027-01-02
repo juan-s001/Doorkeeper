@@ -66,6 +66,7 @@ def _cmd_discover(args: argparse.Namespace) -> int:
         allowed_hosts=args.hosts,
         allowed_tables=args.tables,
         rate_limit_per_minute=args.rate,
+        auto_allow_readonly=args.auto_allow_readonly,
     )
     payload = {"policies": [policy.to_dict()]}
     if args.out:
@@ -219,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     p_wrap.add_argument("--agent-key", help="Agent key for wrapped MCP calls.")
     p_wrap.add_argument("--audit", help="Audit log path (JSONL or SQLite).")
     p_wrap.add_argument("--approvals", help="Pending approvals JSON path.")
-    p_wrap.add_argument("--scanner", choices=["regex", "classifier"], help="Output scanner backend.")
+    p_wrap.add_argument("--scanner", choices=["regex", "classifier", "hybrid"], help="Output scanner backend.")
     p_wrap.add_argument("--sandbox", action="store_true", help="Run wrapped MCP server inside OS sandbox.")
     p_wrap.add_argument("--allow-network", action="store_true", help="Allow outbound network inside OS sandbox.")
     p_wrap.add_argument(
@@ -247,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
     p_disc.add_argument("--rate", type=int, default=30, help="Rate limit per minute (1-1000).")
     p_disc.add_argument("--hosts", nargs="*", default=[], help="Allowlisted hostnames.")
     p_disc.add_argument("--tables", nargs="*", default=[], help="Allowlisted SQL table names.")
+    p_disc.add_argument(
+        "--auto-allow-readonly",
+        action="store_true",
+        help="Opt into name-based read-only heuristics (default: all discovered tools require approval).",
+    )
     p_disc.add_argument("upstream_cmd", nargs=argparse.REMAINDER, help="Upstream MCP server command after `--`.")
     p_disc.set_defaults(func=_cmd_discover)
 

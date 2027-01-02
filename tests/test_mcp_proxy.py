@@ -309,9 +309,9 @@ class TestMCPProxyEndToEnd(unittest.TestCase):
             policy.allowed_tools,
             {"read_file", "write_file", "run_shell", "query_sql", "fetch_url"},
         )
-        # read_file is read-only with path_args=["path"]
+        # read_file defaults to requires_approval=True (name heuristics are opt-in only)
         self.assertEqual(policy.tool_rules["read_file"]["path_args"], ["path"])
-        self.assertNotIn("requires_approval", policy.tool_rules["read_file"])
+        self.assertTrue(policy.tool_rules["read_file"]["requires_approval"])
         # write_file and run_shell default to requires_approval=True
         self.assertTrue(policy.tool_rules["write_file"]["requires_approval"])
         self.assertEqual(policy.tool_rules["write_file"]["path_args"], ["path"])

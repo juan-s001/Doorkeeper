@@ -88,14 +88,66 @@ def _check_sandbox() -> dict[str, Any]:
     }
 
 
+_DEMO_AGENT_KEYS = frozenset({"key-research-123", "key-ops-456"})
+
+
+def _check_production_config(policy_path: str | Path | None) -> list[dict[str, Any]]:
+    checks: list[dict[str, Any]] = []
+    if not (os.environ.get("ADMIN_KEY") or "").strip():
+        checks.append({
+            "name": "admin_key",
+            "status": "warn",
+            "message": "ADMIN_KEY is not set; /admin endpoints rely on loopback-only binding.",
+        })
+    else:
+        checks.append({
+            "name": "admin_key",
+            "status": "ok",
+            "message": "ADMIN_KEY is configured for /admin endpoints.",
+        })
+
+    if not policy_path:
+        return checks
+    p = Path(policy_path)
+    if not p.exists():
+        return checks
+    if os.name == "posix":
+        mode = stat.S_IMODE(p.stat().st_mode)
+        if mode & 0o077:
+            checks.append({
+                "name": "policy_mode",
+                "status": "warn",
+                "message": f"Policy file {p} has mode {oct(mode)}; recommend 0o600.",
+            })
+        else:
+            checks.append({
+                "name": "policy_mode",
+                "status": "ok",
+                "message": f"Policy file {p} has private mode {oct(mode)}.",
+            })
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError:
+        return checks
+    found_demo = sorted(k for k in _DEMO_AGENT_KEYS if k in raw)
+    if found_demo:
+        checks.append({
+            "name": "demo_keys",
+            "status": "warn",
+            "message": f"Policy file {p} contains well-known demo key(s): {', '.join(found_demo)}.",
+        })
+    return checks
+
+
 def _check_audit(audit_path: str | Path | None) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     hmac_key = os.environ.get("AUDIT_HMAC_KEY") or ""
-    if hmac_key:
+    hmac_keys_env = (os.environ.get("AUDIT_HMAC_KEYS") or "").strip()
+    if hmac_key or hmac_keys_env:
         checks.append({
             "name": "audit_hmac_key",
             "status": "ok",
-            "message": "AUDIT_HMAC_KEY is set (HMAC-SHA256 authenticated chain enabled).",
+            "message": "AUDIT_HMAC_KEY(S) is set (HMAC-SHA256 authenticated chain enabled).",
         })
     else:
         checks.append({
@@ -173,6 +225,7 @@ def run_doctor(
     checks.extend(pol_checks)
     checks.append(_check_sandbox())
     checks.extend(_check_audit(audit_path))
+    checks.extend(_check_production_config(policy_path))
 
     errors = sum(1 for c in checks if c["status"] == "error")
     warnings = sum(1 for c in checks if c["status"] == "warn")
