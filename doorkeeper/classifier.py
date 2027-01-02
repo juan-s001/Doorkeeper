@@ -333,6 +333,43 @@ def scan_output_classified(text, classifier=None, threshold=0.0):
     return False, redacted, reasons
 
 
+def scan_output_hybrid(
+    text: str,
+    classifier=None,
+    *,
+    review_threshold: float = 0.0,
+    block_threshold: float = 2.0,
+) -> tuple[str, str, list[str]]:
+    """Hybrid tri-state output scanner: regex BLOCK wins; classifier log-odds
+    above ``block_threshold`` BLOCKs; mid-band routes to ``NEEDS_APPROVAL``.
+
+    Returns ``(verdict, text_or_placeholder, reasons)`` where ``verdict`` is
+    ``"BLOCK"``, ``"NEEDS_APPROVAL"``, or ``"ALLOW"``. Classifier errors fall
+    back fail-closed to the regex scanner result.
+    """
+    blocked_r, redacted_r, reasons_r = scan_output(text)
+    if blocked_r:
+        return "BLOCK", redacted_r, [f"hybrid:regex:{r}" for r in reasons_r]
+    clf = classifier if classifier is not None else get_default_classifier()
+    try:
+        odds = clf.score(text)
+    except Exception as e:  # noqa: BLE001 - fail closed on purpose
+        return "ALLOW", redacted_r, [f"hybrid:classifier_error_fallback:regex:{type(e).__name__}"] + reasons_r
+    if odds > block_threshold:
+        return (
+            "BLOCK",
+            "[BLOCKED: tool output contained an instruction override]",
+            [f"hybrid:classifier_block:log_odds={odds:.2f}"],
+        )
+    if odds > review_threshold:
+        return (
+            "NEEDS_APPROVAL",
+            redacted_r,
+            [f"hybrid:classifier_review:log_odds={odds:.2f}"] + reasons_r,
+        )
+    return "ALLOW", redacted_r, [f"hybrid:ok:log_odds={odds:.2f}"] + reasons_r
+
+
 # Backwards-compatible alias: the scanner interface is scan_output().
 scan_output_with_classifier = scan_output_classified
 

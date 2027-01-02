@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .audit import AuditLog
-from .classifier import scan_output_classified
+from .classifier import scan_output_classified, scan_output_hybrid
 from .policy import DEFAULT_POLICIES, hash_agent_key, verify_agent_key
 from .scanner import scan_output
 from . import tools
@@ -423,8 +423,8 @@ class Guard:
         # on the server). An unknown name fails at construction, loudly,
         # rather than silently running unguarded. The audit reason records
         # which scanner decided (regex:… / classifier:…).
-        if scanner not in ("regex", "classifier"):
-            raise ValueError(f"unknown scanner backend: {scanner!r} (want regex|classifier)")
+        if scanner not in ("regex", "classifier", "hybrid"):
+            raise ValueError(f"unknown scanner backend: {scanner!r} (want regex|classifier|hybrid)")
         self.scanner = scanner
         self.classifier = classifier  # None = default classifier, trained lazily
         # Copy the default policies, don't share them: the old code
@@ -670,17 +670,37 @@ class Guard:
     def _scan_and_decide(self, policy, tool_name, raw, audit_reason_prefix=None, audit=True) -> Decision:
         """Scan tool output, optionally audit once, and return Decision."""
         text = raw if isinstance(raw, str) else str(raw)
-        if self.scanner == "classifier":
+        if self.scanner == "hybrid":
+            verdict, cleaned, scan_reasons = scan_output_hybrid(
+                text, classifier=self.classifier)
+            reason = scan_reasons[0] if scan_reasons else "ok"
+            if verdict == "BLOCK":
+                d = Decision("BLOCK", reason)
+                if audit:
+                    self._audit(policy, tool_name, d)
+                return d
+            if verdict == "NEEDS_APPROVAL":
+                d = Decision("NEEDS_APPROVAL", reason, output=cleaned)
+                if audit and not self._audit(policy, tool_name, d):
+                    return Decision("BLOCK", "audit_failure")
+                return d
+        elif self.scanner == "classifier":
             blocked, cleaned, scan_reasons = scan_output_classified(
                 text, classifier=self.classifier)
+            if blocked:
+                reason = scan_reasons[0] if scan_reasons else "output_blocked"
+                d = Decision("BLOCK", reason)
+                if audit:
+                    self._audit(policy, tool_name, d)
+                return d
         else:
             blocked, cleaned, scan_reasons = scan_output(text)
-        if blocked:
-            reason = scan_reasons[0] if scan_reasons else "output_blocked"
-            d = Decision("BLOCK", reason)
-            if audit:
-                self._audit(policy, tool_name, d)
-            return d
+            if blocked:
+                reason = scan_reasons[0] if scan_reasons else "output_blocked"
+                d = Decision("BLOCK", reason)
+                if audit:
+                    self._audit(policy, tool_name, d)
+                return d
         reason = "ok" if not scan_reasons else ";".join(scan_reasons)
         if audit_reason_prefix:
             reason = f"{audit_reason_prefix}:{reason}" if reason != "ok" else audit_reason_prefix
