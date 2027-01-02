@@ -32,8 +32,22 @@ from .classifier import scan_output_classified
 from .guard import Guard
 from .scanner import scan_output
 
+def _get_package_version() -> str:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if pyproject.exists():
+        import re as _re
+        m = _re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    try:
+        from importlib.metadata import version
+        return version("doorkeeper")
+    except Exception:
+        return "0.0.0"
+
+
 SERVER_NAME = "doorkeeper"
-SERVER_VERSION = "0.4.3"
+SERVER_VERSION = _get_package_version()
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 
 _TOOL_NAME_MAP = {
