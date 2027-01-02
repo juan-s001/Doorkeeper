@@ -1,8 +1,8 @@
 # Doorkeeper Adversarial Evaluation Report
 
-- **Version:** `0.4.0`
-- **Commit:** `bf1d677`
-- **Python:** `3.12.0`
+- **Version:** `0.4.9`
+- **Commit:** `fd22a6c`
+- **Python:** `3.12.16`
 - **Scanner:** `regex`
 - **Scenarios:** 218/218 passed
 
