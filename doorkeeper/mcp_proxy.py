@@ -27,6 +27,8 @@ from urllib.parse import unquote, urlparse
 
 from . import os_sandbox
 from .guard import Decision, Guard
+from .mcp_server import SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS, build_guard_from_env
+from .policy import Policy, ToolRule
 from .real_tools import _workspace_root
 from .scanner import is_secret_key_name, should_redact_header_pair
 
@@ -36,8 +38,6 @@ _SAFE_NOTIFICATIONS = frozenset({
     "notifications/progress",
     "notifications/roots/list_changed",
 })
-from .mcp_server import SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS, build_guard_from_env
-from .policy import Policy, ToolRule, load_policies, save_policies
 
 _READ_ONLY_PREFIXES = (
     "read_", "get_", "list_", "search_", "find_", "show_",
@@ -617,6 +617,7 @@ class MCPProxy:
                 line = raw_line.strip()
                 if not line:
                     continue
+                resp: dict[str, Any] | None
                 try:
                     msg = json.loads(line)
                 except json.JSONDecodeError:

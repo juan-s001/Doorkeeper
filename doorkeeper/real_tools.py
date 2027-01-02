@@ -334,13 +334,15 @@ def _resolve_and_check_public_host(host: str, port: int = 443) -> str:
         raise ValueError(f"host does not resolve: {host}") from e
     if not infos:
         raise ValueError(f"host does not resolve: {host}")
-    pinned_ip = None
+    pinned_ip: str | None = None
     for info in infos:
-        addr = info[4][0]
+        addr = str(info[4][0])
         if _is_non_public_ip(addr):
             raise ValueError(f"host resolves to non-public IP: {host}")
         if pinned_ip is None:
             pinned_ip = addr
+    if pinned_ip is None:
+        raise ValueError(f"host does not resolve: {host}")
     return pinned_ip
 
 
@@ -357,13 +359,14 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
                  timeout: float = _API_TIMEOUT, context: ssl.SSLContext | None = None) -> None:
         ctx = context if context is not None else ssl.create_default_context()
         super().__init__(host, port=port, timeout=timeout, context=ctx)
+        self._ssl_context = ctx
         self._original_host = host
         self._pinned_ip = pinned_ip
 
     def connect(self) -> None:
         raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
         try:
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._original_host)
+            self.sock = self._ssl_context.wrap_socket(raw_sock, server_hostname=self._original_host)
         except Exception:
             raw_sock.close()
             raise

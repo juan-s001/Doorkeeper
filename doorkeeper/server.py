@@ -35,6 +35,7 @@ import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, parse_qs
 
 from .audit import make_audit_sink
@@ -55,7 +56,7 @@ POLICIES_PATH = os.environ.get("POLICIES_PATH", "")
 _AUDIT_BACKEND = os.environ.get("AUDIT_BACKEND", "jsonl")
 _AUDIT_PATH = os.environ.get(
     "AUDIT_PATH", "audit.db" if _AUDIT_BACKEND == "sqlite" else "audit.jsonl")
-_executor = None
+_executor: Any = None
 if os.environ.get("REAL_TOOLS", "") == "1":
     from .real_tools import execute as _executor
 # Persistent approvals for the server (library Guard() default stays

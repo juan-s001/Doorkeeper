@@ -406,6 +406,7 @@ def _make_linux_preexec(
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
 
+        attr: ctypes.Structure
         if abi >= 4 and not allow_network:
             attr = _LandlockRulesetAttrV4(
                 handled_access_fs=_LANDLOCK_RW_ACCESS,

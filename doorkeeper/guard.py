@@ -9,6 +9,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .audit import AuditLog
@@ -36,7 +37,7 @@ class RateLimiter:
     """
 
     def __init__(self) -> None:
-        self._hits = {}  # key -> deque[timestamp]
+        self._hits: dict[str, deque[float]] = {}  # key -> deque[timestamp]
 
     def allow(self, key: str, limit: int, window_seconds: int = 60) -> bool:
         now = time.time()
@@ -447,7 +448,7 @@ class Guard:
         # audit_sink wins if given: any object with append(record).
         # Otherwise fall back to the default JSONL file.
         self.audit = audit_sink if audit_sink is not None else AuditLog(audit_path)
-        self.policies_path = None
+        self.policies_path: str | None = None
         # executor: a function (tool, args, policy) -> str. Default is
         # the mock tools. Pass real_tools.execute for real files, ls,
         # and SQLite — see real_tools.py. The guard never trusts the
@@ -457,7 +458,7 @@ class Guard:
         # what makes NEEDS_APPROVAL a real flow instead of a dead end:
         # approve() actually runs the action, reject() drops it, and
         # both are audited. Approvals expire after 15 minutes.
-        self.pending_approvals = {}
+        self.pending_approvals: dict[str, dict] = {}
         self.approval_ttl_seconds = 900
         # Thread safety: the server is now threaded, so every public
         # Guard entry point takes this lock. RLock, because handle()
@@ -484,7 +485,7 @@ class Guard:
             # to refuse every tool call; the approval simply does not exist.
             self.pending_approvals = {}
 
-    def _lookup_policy(self, agent_key: str) -> object | None:
+    def _lookup_policy(self, agent_key: str) -> Any:
         """Constant-time policy lookup supporting both plaintext and salted-hash keys."""
         if not isinstance(agent_key, str) or not agent_key:
             return None
@@ -567,7 +568,6 @@ class Guard:
         if pending.get("agent_key"):
             policy = self._lookup_policy(pending["agent_key"])
         elif pending.get("agent"):
-            import hmac as _hmac
             expected_hash = pending.get("agent_key_hash", "")
             for pol in self.policies.values():
                 if pol.agent_id == pending["agent"] and pol.tenant_id == pending.get("tenant", "default"):
@@ -844,7 +844,7 @@ class Guard:
         return False
 
     def _validate_locked(self, agent_key: str, tool_name: str, args: dict, *,
-                         external_approval: bool = False, skip_approval_gate: bool = False) -> tuple[object | None, Decision | None]:
+                         external_approval: bool = False, skip_approval_gate: bool = False) -> tuple[Any, Decision | None]:
         """Run pre-execution checks; return ``(policy, None)`` or ``(None, Decision)``."""
         if not isinstance(agent_key, str) or not isinstance(tool_name, str) or not isinstance(args, dict):
             d = Decision("BLOCK", "malformed_request")

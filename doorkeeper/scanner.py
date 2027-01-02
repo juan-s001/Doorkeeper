@@ -2,6 +2,7 @@ import base64
 import binascii
 import re
 import unicodedata
+from typing import Any
 from urllib.parse import unquote
 
 # Tool output is data, not instructions. The old list was a handful of
@@ -179,7 +180,7 @@ def _redact_bare_kv(match: re.Match) -> str:
             return full
     return f"{key}=[REDACTED]"
 
-SECRET_PATTERNS = [
+SECRET_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     # Full PEM / OpenSSH / PGP private key blocks (and truncated multi-line keys
     # without an END marker) so the entire key material is redacted, never just the header.
     (

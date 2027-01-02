@@ -25,6 +25,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from .audit import make_audit_sink
 from .classifier import scan_output_classified
@@ -336,6 +337,7 @@ def serve_stdio(stdin=None, stdout=None, server: DoorkeeperMCPServer | None = No
         raw = line.strip()
         if not raw:
             continue
+        resp: dict[Any, Any] | None
         try:
             msg = json.loads(raw)
         except json.JSONDecodeError:

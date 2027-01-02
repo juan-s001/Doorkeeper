@@ -222,8 +222,8 @@ class AuditLog:
             return self._verify_paths([self.path])
 
     def stats(self) -> dict:
-        counts = Counter()
-        by_reason = Counter()
+        counts: Counter[str] = Counter()
+        by_reason: Counter[str] = Counter()
         with self._lock:
             if not self.path.exists():
                 return {"total": 0, "by_decision": {}, "by_reason": {}}

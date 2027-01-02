@@ -8,6 +8,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 _KEY_HASH_PREFIX = "sha256$"
@@ -301,27 +302,27 @@ class Policy:
         )
 
 
-def _parse_allowed_tools(raw_tools: object) -> set[str]:
+def _parse_allowed_tools(raw_tools: Any) -> set[str]:
     allowed_tools: set[str] = set()
-    for t in raw_tools:  # type: ignore[union-attr]
+    for t in raw_tools:
         if not isinstance(t, str) or (t != "resources/read" and not _TOOL_NAME_RE.match(t)):
             raise ValueError(f"invalid tool name in allowed_tools: {t!r}")
         allowed_tools.add(t)
     return allowed_tools
 
 
-def _parse_rate_limit(raw_rate: object) -> int:
+def _parse_rate_limit(raw_rate: Any) -> int:
     try:
-        rate = int(raw_rate)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        raise ValueError("rate_limit_per_minute must be an integer")
+        rate = int(raw_rate)
+    except (TypeError, ValueError) as err:
+        raise ValueError("rate_limit_per_minute must be an integer") from err
     if not 1 <= rate <= 1000:
         raise ValueError("rate_limit_per_minute must be between 1 and 1000")
     return rate
 
 
-def _parse_regex_set(raw_items: object, pattern: re.Pattern[str], label: str) -> set[str]:
-    items = set(raw_items)  # type: ignore[arg-type]
+def _parse_regex_set(raw_items: Any, pattern: re.Pattern[str], label: str) -> set[str]:
+    items = set(raw_items)
     for item in items:
         if not pattern.match(str(item)):
             raise ValueError(f"invalid {label}: {item!r}")
@@ -333,13 +334,13 @@ def _parse_expires_at(d: dict) -> float | None:
     if d.get("expires_in_minutes") is not None:
         try:
             expires_at = time.time() + float(d["expires_in_minutes"]) * 60
-        except (TypeError, ValueError):
-            raise ValueError("expires_in_minutes must be a number")
+        except (TypeError, ValueError) as err:
+            raise ValueError("expires_in_minutes must be a number") from err
     if expires_at is not None:
         try:
             expires_at = float(expires_at)
-        except (TypeError, ValueError):
-            raise ValueError("expires_at must be epoch seconds")
+        except (TypeError, ValueError) as err:
+            raise ValueError("expires_at must be epoch seconds") from err
     return expires_at
 
 

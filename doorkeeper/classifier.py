@@ -198,7 +198,7 @@ def _features(text):
     feats = Counter()
     for w in words:
         feats[f"w:{w}"] += 1
-    for a, b in zip(words, words[1:]):
+    for a, b in zip(words, words[1:], strict=False):
         feats[f"b:{a} {b}"] += 1
     squashed = norm.replace(" ", "")
     for i in range(max(0, len(squashed) - 3)):

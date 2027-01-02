@@ -45,3 +45,10 @@ packages = ["doorkeeper", "doorkeeper.integrations", "eval"]
 [tool.setuptools.package-data]
 doorkeeper = ["admin.html", "policy_schema.json"]
 eval = ["scenarios/*.json"]
+
+[tool.mypy]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "eval.*"
+ignore_errors = true
